@@ -1,0 +1,301 @@
+Create a web game, using the t3 stack. but i don't want a database. it should all be run in-memory. i also don't need robust auth. it should be very much like an .io game, open the browser, name yourself, and off you go. this user doesn't need to be persistent across days, but should be persistent across multiple sessions in the same day incase the internet connection drops out so that they can rejoin.
+
+we are creating a web game called "One Night Ultimate Simultaneous werewolf" very similar to "one night ultimate wereowlf", with 1 small tweak that i'll get to later.
+
+I want the homepage asking you to input your name, and either start a new game, or join an existing lobby via a lobby code. this lobby code should also be able to be added into the  url so that you can share the lobby code directly. 
+
+When you have a lobby, i want to be able to see everyones names, and kick people if i'm the game host.
+
+as the game host I want to be able to select which roles are in the game. I need to be able to see the title of each role, and a description of what the role does. If i'm a player in the lobby but not the host, i want to be able to see all roles, and which ones are currently selected. (they should be separated into 2 sections. the top section is currently selected roles, the bottom sections is all other roles
+
+The roles that i want to be able to select from are as follows: 
+Doppelganger
+
+The Doppelganger is a fairly complicated card, because she takes on the role and team of whatever card she views. If you haven't played with most of the other roles yet, skip this section for now...it will make a lot more sense then.
+
+The Doppelganger wakes up before the other One Night roles.
+
+At night, the Doppelganger looks at (but does not switch) one other player's card and does the following based on what she sees:
+
+Villager, Tanner, Hunter: She is now that role and does nothing else at night.
+
+Werewolf or Mason: She wakes up with the other Werewolves or Masons when they are called. She is on the werewolf team if she views a Werewolf, and is on the village team if she views a Mason.
+
+Seer, Robber, Troublemaker, Drunk: She immediately does that role's action (she does not wake up again with the original role when it is called).
+
+Minion: At the end of the Doppelganger phase, the Announcer tells the Doppelganger to close her eyes unless she is now the Minion, and that werewolves should put their thumbs up. She is on the werewolf team.
+
+Insomniac: After the Insomniac closes her eyes, the Doppelganger-insomniac is woken up to check her card to see if she is still the Doppelganger.
+
+If a player receives the Doppelganger card during the night, she is the role the Doppelganger originally viewed. The Doppelganger's script at night is a little different than most, as she has to be told to look for werewolves if she is the Minion, and is woken up later at night if the Insomniac is present. Use the following script if there is no Minion in the game:
+
+
+"Doppelganger, wake up and look at another player's card. You are now that role. If your new role has a night action, do it now".
+
+The Doppelganger opens her eyes and looks at one other player's card. If the viewed card is the Seer, Robber, Troublemaker, or Drunk, she does that action right now.
+
+If the viewed card is a Werewolf or Mason, she wakes up when those roles are called. If the viewed card is a Villager, Tanner or Hunter, she does nothing.
+
+"Doppelganger, close your eyes".
+
+If there is a Minion in the game, use this script:
+
+"Doppelganger, wake up and look at another player's card. You are now that role. If your new role has a night action, do it now".
+
+The Doppelganger opens her eyes and looks at one other player's card. If the viewed card is the Seer, Robber, Troublemaker or Drunk, she does that action right now.
+
+If the viewed card is a werewolf or Mason, she wakes up when those roles are called. If the viewed card is a Villager, Tanner or Hunter, she does nothing.
+
+}If you are now a Minion, keep your eyes open. Otherwise, close them. Werewolves, stick out your thumb so the Doppelganger- Minion can see who you are".
+
+If the Doppelganger is a Minion, she keeps her eyes open; otherwise, she closes them. The werewolves stick out a thumb for the Doppelganger-Minion to see.
+
+"Werewolves, put your thumbs away. Doppelganger, close your eyes".
+
+If there is an Insomniac in the game, after the Insomniac has been called, use the following script:
+
+"Doppelganger, if you viewed the Insomniac card, wake up and look at your card".
+
+The Doppelganger opens her eyes and looks at her card to see if has changed during the night
+
+"Doppelganger, close your eyes".
+
+
+
+Werewolf
+
+At night, all Werewolves open their eyes and look for other werewolves. If no one else opens their eyes, the other Werewolves are in the center.
+
+Werewolves are on the werewolf team.
+
+
+"Werewolves, wake up and look for other Werewolves".
+
+The Werewolves open their eyes and look for anyone else whose eyes are open (there might not be any others).
+
+"Werewolves, close your eyes".
+
+Lone Wolf Option: If there is only one Werewolf, the Werewolf may view one center card. This is extremely beneficial to a Werewolf who doesn't have a partner and provides him with a useful tool for deceiving the rest of the players.
+
+
+Minion
+
+Immediately following the Werewolf phase at night, the Minion wakes up and sees who the Werewolves are.
+
+During this phase, all Werewolves put their thumbs up so the Minion can see who they are. The Werewolves don't know who the Minion is. If the Minion dies and no Werewolves die, the Werewolves (and the Minion) win.
+
+If no players are Werewolves, the Minion wins as long as one other player {not the Minion) dies. This role can be a very powerful ally for the werewolf team. This Minion is on the werewolf team.
+
+"Minion, wake up. Werewolves, stick out your thumb so the Minion can see who you are"
+
+The Minion opens his eyes. The Werewolves stick out a thumb for the Minion to see. The Minions look around to see which players are Werewolves.
+
+"Werewolves, put your thumbs away. Minion, close your eyes".
+
+
+Mason
+
+When using the Masons always put both Masons in the game. The Mason wakes up at night and looks for the other Mason.
+
+If Mason doesn't see another Mason, it means the other Mason card is in the center.
+
+Masons are on the village team.
+
+"Masons, wake up and look for other Masons".
+
+The Masons open their eyes and look for anyone else whose eyes are open (there might not be any others).
+
+"Masons, close your eyes".
+
+
+Seer
+
+At night, the Seer may look either at one other player's card or at two of the center cards, but does not move them.
+
+The Seer is on the village team.
+
+
+"Seer, wake up. You may look at another player's card or two of the center cards".
+
+The player with the Seer card opens her eyes and may quietly look at one other player's card or any two of the cards in the center.
+
+"Seer, close your eyes".
+
+
+Robber
+
+At night, the Robber may choose to rob a card from another player and place his Robber card where the other card was. Then the Robber looks at his new card. The
+
+player who receives the Robber card is on the village team. The Robber is on the team of the card he takes, however, he does not do the action of his new role at night.
+
+If the Robber chooses not to rob a card from another player, he remains the Robber and is on the village team.
+
+"Robber, wake up. You may exchange your card with another player's card, and then view your new card".
+
+The player with the Robber card opens his eyes and may quietly exchange his card for another player's card, which he looks at.
+
+"Robber, close your eyes.
+
+
+
+Troublemaker
+
+At night, the Troublemaker may switch the cards of two other players without looking at those.
+
+The players who receive 1 a different card are now the role (and team) of their new card, even though they don't know what role that is until the end of the game.
+
+The Troublemaker is on the village team.
+
+"Troublemaker, wake up. You may exchange cards between two other players".
+
+The player with the Troublemaker card opens her eyes and may quietly exchange the cards of two other players without looking at those cards.
+
+"Troublemaker, close your eyes".
+
+
+Drunk
+
+The Drunk is so drunk that he doesn't remember his role. When it comes time to wake up at night, exchange his Drunk card for any card in the center, but he does not look at it.
+
+The Drunk is now the new role in front of him (even though he doesn't know what that new role is) and is on that team.
+
+
+"Drunk, wake up and exchange your card with a card from the center".
+
+The player with the Drunk card opens his eyes and exchanges his card for one of the three center cards, but does not view his new card.
+
+"Drunk, close your eyes".
+
+
+Insomniac
+
+The Insomniac wakes up and looks at her card (to see if it has changed). Only use the Insomniac if the Robber and/or the Troublemaker are in the game.
+
+The Insomniac is on the village team.
+
+
+"Insomniac, wake up and look at your card".
+
+The player with the Insomniac card opens her eyes and looks at her own card to see if it has changed during the night.
+
+"Insomniac, close your eyes".
+
+
+
+No-wake Roles
+The following roles do not wake up at night:
+
+
+Villager
+The Villager has no special abilities, but he is definitely not a werewolf. Players may often claim to be a Villager.
+
+The Villager is on the village team.
+
+
+Tanner
+
+The Tanner hates his job so much that he wants to die. The Tanner only wins if he dies. If the Tanner dies and no Werewolves die, the Werewolves do not win.
+
+If the Tanner dies and a Werewolf also dies, the village team wins too. The Tanner is considered a member of the village (but is not on their team), so if the Tanner dies when all werewolves are in the center, the village team loses.
+
+The Tanner is not on the werewolf or the villager team.
+
+
+Hunter
+
+If the Hunter dies, the player he is pointing at dies as well (regardless of how many votes his target receives). The Hunter is on the village team.
+
+Night-Wake Roles
+Sentinel (Village Team): Wakes first and places a shield token on one player's card.  That card becomes immutable: it cannot be viewed, moved, or have artifacts placed on it. This prevents roles like the Witch, Robber, or Drunk from affecting the shielded player. 
+
+Alpha Wolf (Werewolf Team): An extra werewolf card is placed in the center, face down and perpendicular to the main three.  After the main werewolves sleep, the Alpha Wolf wakes to swap the center werewolf card with any non-werewolf player's card without looking.  This can turn a village player into a werewolf.
+
+Mystic Wolf (Werewolf Team): Wakes after the main werewolves and may look at one other player's card.  Unlike the Seer, they cannot look at center cards. They do not know who else is on the werewolf team. 
+
+Dream Wolf (Werewolf Team): Does not wake up.  During the werewolf or minion phase, the Dream Wolf sticks out their thumb so others can identify them, but they do not know who the other werewolves are. 
+
+Apprentice Seer (Village Team): Wakes and may look at one of the center cards.  This provides limited information compared to the standard Seer.
+
+Paranormal Investigator (Village/Werewolf/Tanner): May look at up to two other players' cards.  If they see a Werewolf, they become a Werewolf. If they see a Tanner, they become a Tanner. If they see a Doppelganger who saw a werewolf, they continue looking. 
+
+Witch (Village/Werewolf/Tanner): May look at one center card.  If they do, they must swap that center card with any player's card (including their own).  If they swap in a werewolf or tanner card, they join that team. 
+
+Village Idiot (Village Team): May move all players' cards (except their own, center cards, and shielded cards) one place to the left or right.  This creates confusion regarding who is sitting where.
+
+Revealer (Village Team): May flip one other player's card face up.  If the revealed card is a Werewolf or Tanner, the Revealer must immediately flip it face down again. This prevents lying about those specific roles. 
+
+Curator (Village Team): Places a random, face-down Artifact Token on any player's card (except shielded ones).  At the start of the day phase, the affected player must look at the artifact and apply its effect (e.g., becoming a werewolf, being muted, or doing nothing). 
+
+No-Wake Roles
+Bodyguard (Village Team): Does not wake up.  During voting, the player the Bodyguard points to is protected and cannot be killed.  If the protected player receives the most votes, the player with the second-highest votes (with at least two) is eliminated instead.
+
+
+and this is the full wake order: –9: Oracle
+–8: Copycat
+–8-A Mirror Man
+–7: Doppelgänger
+–6: Vampire/The Master/The Count
+ –6-B: The Count
+ –6-C: Reneld
+–5: Diseased
+–4: Cupid
+–3: Instigator
+–2: Priest
+–1: Assassin
+v1-B: Apprentice Assassin
+00: Lovers
+0: Sentinel
+1-A: Aliens/Synthetic/Groob/Zerb/Body Snatcher
+ 1-C: Cow
+ 1-D: Groob & Zerb
+ 1-F: Body Snatcher
+1-SV Villains (Temptress, Dr. Peeker,
+Rapscallion, and Henchman #7)
+1-SV-E Evilometer
+2: Werewolves
+ 2-B: Alpha Wolf
+ 2-C: Mystic Wolf
+3: Minion
+3-B: Apprentice Tanner
+3-C: Leader
+3-D Mad Scientist
+3-E Intern
+4: Masons
+4-B: Thing (that goes Bump in the Night)
+4-C Annoying Lad
+5: Seer
+5-B: Apprentice Seer
+5-C: Paranormal Investigator
+5-D: Marksman
+5-E: Nostradamus
+5-G: Psychic
+5-H Detector
+6: Robber
+6-B: Witch
+6-C: Pickpocket
+6-D Role Retriever
+6-E Voodoo Lou
+7: Troublemaker
+7-B: Village Idiot
+7-C: Aura Seer
+7-D: Gremlin
+7-F: Rascal
+7-G Switcheroo
+8: Drunk
+9: Insomniac
+9-B Self-Awareness Girl
+9-C: Squire
+9-D Family Man
+9-Z: Beholder
+10: Revealer
+10-B: Exposer
+10-C Flipper
+10-E: Empath
+11: Curator
+13: Blob
+13-A: Mortician
+Ignore any roles in the wake order list that do not exist in the roles list
+
+the host must select (#players + 3) cards to start the game
+
+the difference between this app and the traditional game is that all players can do their actions simultaneously.  everyone does their role simultaneously. after everyone has done their action, the server does the actions in the game role order, and then everyone sees the results of the action they did simultaneously. The differenc ehere is that in traditional one night ultimate werewolf, everybody must do their action sequentially, and it takes time to go around the table. here i want it to be done in 3 phases to speed the game up. 1) every does their action (but doesn't see the results of their action), 2) the server replays these actions in order, 3) everyone simultaneously sees the result their action would have had after the actions were rolled out in order.

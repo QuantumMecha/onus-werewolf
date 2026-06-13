@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "noEmit": false,
+    "jsx": "react",
+    "incremental": false
+  },
+  "include": ["server.ts", "src/server/**/*.ts", "tests/**/*.ts"],
+  "exclude": ["node_modules"]
+}

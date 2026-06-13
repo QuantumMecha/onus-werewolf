@@ -1,0 +1,39 @@
+# dependencies
+node_modules
+
+# Next.js
+.next
+out
+
+# production
+dist
+
+# env files
+.env
+.env.local
+.env.production
+.env*.local
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode
+.idea
+
+# Terraform
+infra/.terraform/
+infra/*.tfstate
+infra/*.tfstate.backup
+infra/terraform.tfvars
+
+# Test results
+playwright-report/
+test-results/
+coverage/
