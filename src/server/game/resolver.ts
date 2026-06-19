@@ -5,7 +5,7 @@ import type {
   ActionResult,
   ArtifactType,
 } from "../store/types";
-import { WAKE_ORDER, WEREWOLF_ROLES, ALL_ARTIFACTS } from "./roles";
+import { WAKE_ORDER, WEREWOLF_ROLES, ALIEN_TEAM_ROLES, ALL_ARTIFACTS } from "./roles";
 
 interface ResolutionCtx {
   playerCards: Map<string, RoleType>;
@@ -13,10 +13,14 @@ interface ResolutionCtx {
   alphaCenterCard: RoleType | null;
   shieldedPlayerId: string | null;
   revealedPlayerIds: Set<string>;
+  revealedCenterIndices: Set<number>;
   assignedArtifacts: Map<string, ArtifactType>;
   doppelgangerState: GameRoom["doppelgangerState"];
   originalCards: Map<string, RoleType>;
   players: Map<string, { id: string; name: string }>;
+  playerOrder: string[];
+  thingTappedPlayerIds: Set<string>;
+  viewedOrMovedIds: Set<string>;
 }
 
 function deepCloneCtx(room: GameRoom): ResolutionCtx {
@@ -26,12 +30,16 @@ function deepCloneCtx(room: GameRoom): ResolutionCtx {
     alphaCenterCard: room.alphaCenterCard,
     shieldedPlayerId: room.shieldedPlayerId,
     revealedPlayerIds: new Set(room.revealedPlayerIds),
+    revealedCenterIndices: new Set(room.revealedCenterIndices),
     assignedArtifacts: new Map(room.assignedArtifacts),
     doppelgangerState: room.doppelgangerState,
     originalCards: new Map(room.originalCards),
     players: new Map(
       [...room.players.entries()].map(([id, p]) => [id, { id, name: p.name }])
     ),
+    playerOrder: [...room.players.keys()],
+    thingTappedPlayerIds: new Set(),
+    viewedOrMovedIds: new Set(),
   };
 }
 
@@ -576,6 +584,50 @@ function resolveDoppelganger(
       return resolveRevealer(ctx, action);
     case "Curator":
       return resolveCurator(ctx, action);
+    // ONUA active roles
+    case "Oracle":
+      return resolveOracle(ctx, action);
+    case "Psychic":
+      return resolvePsychic(ctx, action);
+    case "Exposer":
+      return resolveExposer(ctx, action);
+    case "Mortician":
+      return resolveMortician(ctx, action);
+    // Bonus Pack active roles
+    case "AuraSeer":
+      return resolveAuraSeer(ctx);
+    case "BodySnatcher":
+      return resolveBodySnatcher(ctx, playerId, action);
+    // Passive ONUA roles (Doppelganger becomes them, result computed without sub-action)
+    case "Alien":
+    case "Groob":
+    case "Zerb":
+      if (viewedRole === "Groob") return resolveGroob(ctx);
+      if (viewedRole === "Zerb") return resolveZerb(ctx);
+      return resolveAlienGroup(ctx, playerId);
+    case "SyntheticAlien":
+      return resolveSyntheticAlien(ctx);
+    case "Leader":
+      return resolveLeader(ctx);
+    case "Cow":
+      return resolveCow(ctx, playerId);
+    case "Rascal":
+      return resolveRascal(ctx, playerId);
+    case "Blob":
+      return resolveBlob(ctx, playerId);
+    // Bonus Pack passive roles
+    case "Squire":
+      return resolveSquire(ctx);
+    case "Beholder":
+      return resolveBeholder(ctx);
+    case "TheThing":
+      return resolveThing(ctx, playerId, action);
+    case "Empath":
+      return resolveEmpath(ctx, playerId);
+    case "Cursed":
+      return { type: "no-action", reason: "The Cursed does not wake at night." };
+    case "ApprenticeTanner":
+      return resolveApprenticeTanner(ctx);
     default:
       return {
         type: "view",
@@ -584,6 +636,409 @@ function resolveDoppelganger(
         ],
       };
   }
+}
+
+// ─── Bonus Pack resolvers ─────────────────────────────────────────────────────
+
+// === SQUIRE (3.1) — sees who the Werewolves are ===
+function resolveSquire(ctx: ResolutionCtx): ActionResult {
+  const werewolfEntries = [...ctx.originalCards.entries()].filter(([, role]) => WEREWOLF_ROLES.includes(role));
+  if (werewolfEntries.length === 0) {
+    return {
+      type: "view",
+      viewedCards: [{ label: "No Werewolves were dealt to players — you win if any other player is eliminated", role: "Villager" }],
+    };
+  }
+  return {
+    type: "view",
+    viewedCards: werewolfEntries.map(([id, role]) => ({
+      label: `${getPlayerName(ctx, id)} is a Werewolf`,
+      role,
+    })),
+  };
+}
+
+// === AURA SEER (7.9) — sees all players who have viewed or moved a card this night ===
+function resolveAuraSeer(ctx: ResolutionCtx): ActionResult {
+  if (ctx.viewedOrMovedIds.size === 0) {
+    return {
+      type: "view",
+      viewedCards: [{ label: "No players have viewed or moved a card tonight (all thumbs down)", role: "Villager" }],
+    };
+  }
+  return {
+    type: "view",
+    viewedCards: [...ctx.viewedOrMovedIds].map((id) => ({
+      label: `${getPlayerName(ctx, id)} viewed or moved a card tonight (thumb up)`,
+      role: ctx.playerCards.get(id) ?? "Villager",
+    })),
+  };
+}
+
+// === BEHOLDER (5.6) — sees who the Seer and Apprentice Seer are ===
+function resolveBeholder(ctx: ResolutionCtx): ActionResult {
+  const viewedCards: { label: string; role: RoleType }[] = [];
+  const seerEntry = [...ctx.originalCards.entries()].find(([, role]) => role === "Seer");
+  const appSeerEntry = [...ctx.originalCards.entries()].find(([, role]) => role === "ApprenticeSeer");
+  if (!seerEntry && !appSeerEntry) {
+    return {
+      type: "view",
+      viewedCards: [{ label: "No Seer or Apprentice Seer was dealt — you must find the truth yourself", role: "Villager" }],
+    };
+  }
+  if (seerEntry) {
+    viewedCards.push({ label: `${getPlayerName(ctx, seerEntry[0])} is the Seer`, role: ctx.playerCards.get(seerEntry[0]) ?? "Seer" });
+  }
+  if (appSeerEntry) {
+    viewedCards.push({ label: `${getPlayerName(ctx, appSeerEntry[0])} is the Apprentice Seer`, role: ctx.playerCards.get(appSeerEntry[0]) ?? "ApprenticeSeer" });
+  }
+  return { type: "view", viewedCards };
+}
+
+// === BODY SNATCHER (12.4) — steals target's card, gives own card to target; both become Alien ===
+function resolveBodySnatcher(
+  ctx: ResolutionCtx,
+  playerId: string,
+  action: NightAction
+): ActionResult {
+  // Show alien teammates (Body Snatcher woke with Aliens first)
+  const alienTeammates = [...ctx.originalCards.entries()]
+    .filter(([id, role]) => id !== playerId && ALIEN_TEAM_ROLES.includes(role))
+    .map(([id]) => ({ label: `${getPlayerName(ctx, id)} is a fellow Alien`, role: ctx.originalCards.get(id) ?? "Alien" as RoleType }));
+
+  if (action.type === "body-snatcher") {
+    const { targetPlayerId } = action;
+    if (isShielded(ctx, targetPlayerId)) {
+      return { type: "shielded", targetName: getPlayerName(ctx, targetPlayerId) };
+    }
+    // Must target a non-Alien player
+    if (ALIEN_TEAM_ROLES.includes(ctx.originalCards.get(targetPlayerId) ?? "Villager")) {
+      return { type: "no-action", reason: "You cannot steal from an Alien player." };
+    }
+    const targetCard = ctx.playerCards.get(targetPlayerId) ?? "Villager";
+    // Body Snatcher takes the target's card; target receives the Body Snatcher card
+    ctx.playerCards.set(playerId, targetCard);
+    ctx.playerCards.set(targetPlayerId, "BodySnatcher");
+    return {
+      type: "swap",
+      yourNewRole: targetCard,
+      detail: `Alien teammates: ${alienTeammates.map(c => c.label).join("; ") || "none"}. You stole ${getPlayerName(ctx, targetPlayerId)}'s ${targetCard} card. They now hold your Body Snatcher card and are also an Alien.`,
+    };
+  }
+  // No steal action — still show alien team info
+  return {
+    type: "view",
+    viewedCards: alienTeammates.length > 0
+      ? alienTeammates
+      : [{ label: "You are the only Alien in play", role: "Alien" as RoleType }],
+  };
+}
+
+// === THE THING (7.2) — taps one chosen neighbor; does not see their card ===
+function resolveThing(ctx: ResolutionCtx, playerId: string, action: NightAction): ActionResult {
+  const order = ctx.playerOrder;
+  const idx = order.indexOf(playerId);
+  if (idx === -1 || order.length < 2) {
+    return { type: "no-action", reason: "No neighbors to tap." };
+  }
+  const left = order[(idx - 1 + order.length) % order.length]!;
+  const right = order[(idx + 1) % order.length]!;
+
+  if (action.type !== "the-thing" || action.direction === "skip") {
+    return { type: "no-action", reason: "You chose not to tap anyone." };
+  }
+
+  const tappedId = action.direction === "left" ? left : right;
+  ctx.thingTappedPlayerIds.add(tappedId);
+  return { type: "no-action", reason: `You tapped ${getPlayerName(ctx, tappedId)} on the shoulder.` };
+}
+
+// === EMPATH (9.1) — sees both neighbors' current cards ===
+function resolveEmpath(ctx: ResolutionCtx, playerId: string): ActionResult {
+  const order = ctx.playerOrder;
+  const idx = order.indexOf(playerId);
+  if (idx === -1 || order.length < 2) {
+    return { type: "no-action", reason: "No neighbors to sense." };
+  }
+  const left = order[(idx - 1 + order.length) % order.length]!;
+  const right = order[(idx + 1) % order.length]!;
+  const neighbors = left === right ? [left] : [left, right];
+  return {
+    type: "view",
+    viewedCards: neighbors.map((id) => ({
+      label: `${getPlayerName(ctx, id)}'s current card`,
+      role: ctx.playerCards.get(id) ?? "Villager",
+    })),
+  };
+}
+
+// === APPRENTICE TANNER (3.5) — sees who the Tanner is ===
+function resolveApprenticeTanner(ctx: ResolutionCtx): ActionResult {
+  const tannerEntry = [...ctx.originalCards.entries()].find(([, role]) => role === "Tanner");
+  if (!tannerEntry) {
+    return {
+      type: "view",
+      viewedCards: [{ label: "No Tanner is in this game — you win only if you yourself are eliminated", role: "Tanner" }],
+    };
+  }
+  return {
+    type: "view",
+    viewedCards: [{ label: `${getPlayerName(ctx, tannerEntry[0])} is the Tanner — you win if they are eliminated`, role: "Tanner" }],
+  };
+}
+
+// ─── ONUA helpers ─────────────────────────────────────────────────────────────
+
+function getTeamForRole(role: RoleType): string {
+  if (WEREWOLF_ROLES.includes(role) || role === "Minion") return "Werewolf";
+  if (ALIEN_TEAM_ROLES.includes(role) || role === "Leader" || role === "SyntheticAlien") return "Alien";
+  if (role === "Tanner") return "Tanner";
+  if (role === "Blob") return "Blob";
+  return "Village";
+}
+
+// === ORACLE (11.5) ===
+function resolveOracle(ctx: ResolutionCtx, action: NightAction): ActionResult {
+  if (action.type === "view-player") {
+    const targetId = action.targetPlayerId;
+    if (isShielded(ctx, targetId)) {
+      return { type: "shielded", targetName: getPlayerName(ctx, targetId) };
+    }
+    const role = ctx.playerCards.get(targetId) ?? "Villager";
+    const team = getTeamForRole(role);
+    return {
+      type: "view",
+      viewedCards: [{ label: `${getPlayerName(ctx, targetId)} is on the ${team} team`, role }],
+    };
+  }
+  return { type: "no-action", reason: "No action taken." };
+}
+
+// === ALIEN GROUP (12) ===
+function resolveAlienGroup(ctx: ResolutionCtx, playerId: string): ActionResult {
+  const alienPlayerIds = [...ctx.originalCards.entries()]
+    .filter(([, role]) => ALIEN_TEAM_ROLES.includes(role))
+    .map(([id]) => id);
+
+  const others = alienPlayerIds.filter((id) => id !== playerId);
+  const myRole = ctx.originalCards.get(playerId) ?? "Alien";
+
+  const loneAlien =
+    myRole === "Alien" &&
+    alienPlayerIds.filter((id) => ctx.originalCards.get(id) === "Alien").length === 1;
+
+  if (loneAlien) {
+    return {
+      type: "view",
+      viewedCards: [{ label: "You are the lone Alien. Center card 1", role: ctx.centerCards[0] }],
+    };
+  }
+
+  if (others.length === 0) {
+    return {
+      type: "view",
+      viewedCards: [{ label: "No other Aliens were dealt — the others are in the center", role: "Alien" }],
+    };
+  }
+
+  return {
+    type: "view",
+    viewedCards: others.map((id) => ({
+      label: `${getPlayerName(ctx, id)} is a fellow Alien`,
+      role: ctx.originalCards.get(id) ?? "Alien",
+    })),
+  };
+}
+
+// === GROOB (12.1) ===
+function resolveGroob(ctx: ResolutionCtx): ActionResult {
+  const zerbEntry = [...ctx.originalCards.entries()].find(([, role]) => role === "Zerb");
+  if (!zerbEntry) {
+    return {
+      type: "view",
+      viewedCards: [{ label: "Zerb is not in this game — your partner is in the center", role: "Zerb" }],
+    };
+  }
+  return {
+    type: "view",
+    viewedCards: [{ label: `${getPlayerName(ctx, zerbEntry[0])} is Zerb — your partner`, role: "Zerb" }],
+  };
+}
+
+// === ZERB (12.2) ===
+function resolveZerb(ctx: ResolutionCtx): ActionResult {
+  const groobEntry = [...ctx.originalCards.entries()].find(([, role]) => role === "Groob");
+  if (!groobEntry) {
+    return {
+      type: "view",
+      viewedCards: [{ label: "Groob is not in this game — your partner is in the center", role: "Groob" }],
+    };
+  }
+  return {
+    type: "view",
+    viewedCards: [{ label: `${getPlayerName(ctx, groobEntry[0])} is Groob — your partner`, role: "Groob" }],
+  };
+}
+
+// === SYNTHETIC ALIEN (12.3) ===
+function resolveSyntheticAlien(ctx: ResolutionCtx): ActionResult {
+  const alienIds = [...ctx.originalCards.entries()]
+    .filter(([, role]) => ALIEN_TEAM_ROLES.includes(role))
+    .map(([id]) => id);
+
+  if (alienIds.length === 0) {
+    return {
+      type: "view",
+      viewedCards: [{ label: "No Aliens were dealt — you win only if you are eliminated", role: "Villager" }],
+    };
+  }
+
+  return {
+    type: "view",
+    viewedCards: alienIds.map((id) => ({
+      label: `${getPlayerName(ctx, id)} is an Alien (they cannot see you)`,
+      role: ctx.originalCards.get(id) ?? "Alien",
+    })),
+  };
+}
+
+// === LEADER (13) ===
+function resolveLeader(ctx: ResolutionCtx): ActionResult {
+  const alienIds = [...ctx.originalCards.entries()]
+    .filter(([, role]) => ALIEN_TEAM_ROLES.includes(role))
+    .map(([id]) => id);
+
+  if (alienIds.length === 0) {
+    return {
+      type: "view",
+      viewedCards: [{ label: "No Aliens were dealt — lead the village to victory", role: "Villager" }],
+    };
+  }
+
+  return {
+    type: "view",
+    viewedCards: alienIds.map((id) => ({
+      label: `${getPlayerName(ctx, id)} is an Alien`,
+      role: ctx.originalCards.get(id) ?? "Alien",
+    })),
+  };
+}
+
+// === COW (13.1) ===
+function resolveCow(ctx: ResolutionCtx, playerId: string): ActionResult {
+  const order = ctx.playerOrder;
+  const idx = order.indexOf(playerId);
+  const neighbors: string[] = [];
+  if (order.length >= 2) {
+    const left = order[(idx - 1 + order.length) % order.length]!;
+    const right = order[(idx + 1) % order.length]!;
+    if (left !== playerId) neighbors.push(left);
+    if (right !== playerId && right !== left) neighbors.push(right);
+  }
+
+  const alienNeighbors = neighbors.filter((id) => {
+    const role = ctx.originalCards.get(id);
+    return role !== undefined && ALIEN_TEAM_ROLES.includes(role);
+  });
+
+  return {
+    type: "view",
+    viewedCards: alienNeighbors.length > 0
+      ? alienNeighbors.map((id) => ({
+          label: `${getPlayerName(ctx, id)} (your neighbor) is an Alien — they tapped your fist`,
+          role: ctx.originalCards.get(id) ?? "Alien",
+        }))
+      : [{ label: "No neighboring Alien tapped your fist — your neighbors are not Aliens", role: "Villager" }],
+  };
+}
+
+// === PSYCHIC (14) ===
+function resolvePsychic(ctx: ResolutionCtx, action: NightAction): ActionResult {
+  if (action.type === "view-center") {
+    return {
+      type: "view",
+      viewedCards: [{ label: `Center card ${action.centerIndex + 1}`, role: ctx.centerCards[action.centerIndex] }],
+    };
+  }
+  return { type: "no-action", reason: "No action taken." };
+}
+
+// === EXPOSER (15) ===
+function resolveExposer(ctx: ResolutionCtx, action: NightAction): ActionResult {
+  if (action.type === "exposer" && action.centerIndices.length > 0) {
+    for (const idx of action.centerIndices) {
+      ctx.revealedCenterIndices.add(idx);
+    }
+    return {
+      type: "view",
+      viewedCards: action.centerIndices.map((i) => ({
+        label: `Center card ${i + 1} is now face-up for all players`,
+        role: ctx.centerCards[i],
+      })),
+    };
+  }
+  return { type: "no-action", reason: "You chose not to expose any center cards." };
+}
+
+// === RASCAL (16) ===
+function resolveRascal(ctx: ResolutionCtx, playerId: string): ActionResult {
+  const eligible = [...ctx.players.keys()].filter(
+    (id) => id !== playerId && !isShielded(ctx, id)
+  );
+
+  if (eligible.length < 2) {
+    return { type: "no-action", reason: "Not enough players to confuse." };
+  }
+
+  const shuffled = [...eligible].sort(() => Math.random() - 0.5);
+  const [a, b] = [shuffled[0]!, shuffled[1]!];
+  const cardA = ctx.playerCards.get(a) ?? "Villager";
+  const cardB = ctx.playerCards.get(b) ?? "Villager";
+  ctx.playerCards.set(a, cardB);
+  ctx.playerCards.set(b, cardA);
+
+  return {
+    type: "swap",
+    yourNewRole: null,
+    detail: `You secretly swapped ${getPlayerName(ctx, a)}'s and ${getPlayerName(ctx, b)}'s cards.`,
+  };
+}
+
+// === BLOB (no wake order — computed passively) ===
+function resolveBlob(ctx: ResolutionCtx, playerId: string): ActionResult {
+  const order = ctx.playerOrder;
+  const idx = order.indexOf(playerId);
+  if (idx === -1 || order.length < 2) {
+    return { type: "no-action", reason: "You spread silently." };
+  }
+
+  const left = order[(idx - 1 + order.length) % order.length]!;
+  const right = order[(idx + 1) % order.length]!;
+  const neighbors = left === right ? [left] : [left, right];
+
+  return {
+    type: "view",
+    viewedCards: neighbors.map((id) => ({
+      label: `${getPlayerName(ctx, id)} has been absorbed by the Blob (wins with you)`,
+      role: ctx.playerCards.get(id) ?? "Villager",
+    })),
+  };
+}
+
+// === MORTICIAN (17) ===
+function resolveMortician(ctx: ResolutionCtx, action: NightAction): ActionResult {
+  if (action.type === "view-player") {
+    const targetId = action.targetPlayerId;
+    if (isShielded(ctx, targetId)) {
+      return { type: "shielded", targetName: getPlayerName(ctx, targetId) };
+    }
+    const role = ctx.playerCards.get(targetId) ?? "Villager";
+    return {
+      type: "view",
+      viewedCards: [{ label: `${getPlayerName(ctx, targetId)}'s card (your neighbor)`, role }],
+    };
+  }
+  return { type: "no-action", reason: "No action taken." };
 }
 
 // ─── Main resolution entry point ──────────────────────────────────────────────
@@ -665,11 +1120,93 @@ export function resolveNightActions(room: GameRoom): Map<string, ActionResult> {
       case "Curator":
         result = resolveCurator(ctx, action);
         break;
+      // ── ONUA ──
+      case "Oracle":
+        result = resolveOracle(ctx, action);
+        break;
+      case "Alien":
+      case "Groob":
+      case "Zerb":
+        if (originalRole === "Groob") result = resolveGroob(ctx);
+        else if (originalRole === "Zerb") result = resolveZerb(ctx);
+        else result = resolveAlienGroup(ctx, playerId);
+        break;
+      case "SyntheticAlien":
+        result = resolveSyntheticAlien(ctx);
+        break;
+      case "Leader":
+        result = resolveLeader(ctx);
+        break;
+      case "Cow":
+        result = resolveCow(ctx, playerId);
+        break;
+      case "Psychic":
+        result = resolvePsychic(ctx, action);
+        break;
+      case "Exposer":
+        result = resolveExposer(ctx, action);
+        break;
+      case "Rascal":
+        result = resolveRascal(ctx, playerId);
+        break;
+      case "Blob":
+        result = resolveBlob(ctx, playerId);
+        break;
+      case "Mortician":
+        result = resolveMortician(ctx, action);
+        break;
+      // ── Bonus Pack ──
+      case "Squire":
+        result = resolveSquire(ctx);
+        break;
+      case "ApprenticeTanner":
+        result = resolveApprenticeTanner(ctx);
+        break;
+      case "AuraSeer":
+        result = resolveAuraSeer(ctx);
+        break;
+      case "Beholder":
+        result = resolveBeholder(ctx);
+        break;
+      case "BodySnatcher":
+        result = resolveBodySnatcher(ctx, playerId, action);
+        break;
+      case "TheThing":
+        result = resolveThing(ctx, playerId, action);
+        break;
+      case "Empath":
+        result = resolveEmpath(ctx, playerId);
+        break;
+      case "Cursed":
+        result = { type: "no-action", reason: "You sleep through the night. You are on the Village team unless a Werewolf votes for you." };
+        break;
+      case "Prince":
+        result = { type: "no-action", reason: "You are the Prince. Votes against you do not count." };
+        break;
       default:
         result = { type: "no-action", reason: "You slept peacefully." };
     }
 
     results.set(playerId, result);
+
+    // Track players who viewed or moved a card (for AuraSeer)
+    if (result.type === "view" || result.type === "swap" || result.type === "reveal") {
+      ctx.viewedOrMovedIds.add(playerId);
+    }
+  }
+
+  // Propagate The Thing's tap notifications to tapped players
+  for (const tappedId of ctx.thingTappedPlayerIds) {
+    const existing = results.get(tappedId);
+    if (!existing) continue;
+    if (existing.type === "no-action") {
+      results.set(tappedId, { type: "no-action", reason: existing.reason + " Something tapped you in the night..." });
+    } else if (existing.type === "view") {
+      results.set(tappedId, {
+        ...existing,
+        viewedCards: [...existing.viewedCards, { label: "Something tapped you in the night — beware The Thing!", role: "Villager" as RoleType }],
+      });
+    }
   }
 
   // Commit mutations back to the room
@@ -678,6 +1215,7 @@ export function resolveNightActions(room: GameRoom): Map<string, ActionResult> {
   room.alphaCenterCard = ctx.alphaCenterCard;
   room.shieldedPlayerId = ctx.shieldedPlayerId;
   room.revealedPlayerIds = ctx.revealedPlayerIds;
+  room.revealedCenterIndices = ctx.revealedCenterIndices;
   room.assignedArtifacts = ctx.assignedArtifacts;
   room.nightResults = results;
   room.phase = "night-result";

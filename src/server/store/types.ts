@@ -1,4 +1,5 @@
 export type RoleType =
+  // ── One Night Ultimate Werewolf ──────────────────────────────────────────────
   | "Doppelganger"
   | "Sentinel"
   | "Werewolf"
@@ -21,14 +22,42 @@ export type RoleType =
   | "Villager"
   | "Tanner"
   | "Hunter"
-  | "Bodyguard";
+  | "Bodyguard"
+  // ── One Night Ultimate Alien ─────────────────────────────────────────────────
+  | "Alien"
+  | "Groob"
+  | "Zerb"
+  | "SyntheticAlien"
+  | "Leader"
+  | "Cow"
+  | "Oracle"
+  | "Psychic"
+  | "Exposer"
+  | "Rascal"
+  | "Blob"
+  | "Mortician"
+  // ── Bonus Pack ───────────────────────────────────────────────────────────────
+  | "AuraSeer"
+  | "Cursed"
+  | "Prince"
+  | "ApprenticeTanner"
+  | "Beholder"
+  | "Squire"
+  | "TheThing"
+  | "Empath"
+  | "BodySnatcher";
 
 export type ArtifactType =
   | "ClawOfWerewolf"
   | "BrandOfVillager"
   | "ShroudOfShame"
   | "Shield"
-  | "MarkOfNothing";
+  | "MarkOfNothing"
+  | "BowOfHunter"
+  | "CloakOfPrince"
+  | "SwordOfBodyguard"
+  | "DaggerOfTraitor"
+  | "AlienArtifact";
 
 export type GamePhase =
   | "lobby"
@@ -38,7 +67,7 @@ export type GamePhase =
   | "vote"
   | "result";
 
-export type TeamType = "village" | "werewolf" | "tanner" | "none";
+export type TeamType = "village" | "werewolf" | "tanner" | "none" | "alien" | "blob" | "independent";
 
 export type NightAction =
   | { type: "view-player"; targetPlayerId: string }
@@ -54,6 +83,9 @@ export type NightAction =
   | { type: "revealer"; targetPlayerId: string }
   | { type: "curator"; targetPlayerId: string; artifact: ArtifactType }
   | { type: "alpha-wolf"; targetPlayerId: string }
+  | { type: "exposer"; centerIndices: (0 | 1 | 2)[] }
+  | { type: "body-snatcher"; targetPlayerId: string }
+  | { type: "the-thing"; direction: "left" | "right" | "skip" }
   | { type: "no-action" };
 
 export type ActionResult =
@@ -83,7 +115,7 @@ export interface VoteResult {
 }
 
 export interface WinnerResult {
-  team: TeamType | "tanner";
+  team: TeamType;
   playerIds: string[];
   message: string;
 }
@@ -100,6 +132,7 @@ export interface SerializableGameRoom {
   discussionMinutes: number;
   votesSubmittedCount: number;
   revealedPlayerIds: string[];
+  revealedCenterIndices: number[];
   shieldedPlayerId?: string | null;
   // Only populated in result phase
   voteResults?: VoteResult[];
@@ -144,8 +177,9 @@ export interface GameRoom {
   // Witch two-step state
   witchPeekedCard: { playerId: string; centerIndex: 0 | 1 | 2 } | null;
 
-  // Revealer
+  // Revealer / Exposer
   revealedPlayerIds: Set<string>;
+  revealedCenterIndices: Set<number>;
 
   // Day phase
   discussionEndTime: number | null;

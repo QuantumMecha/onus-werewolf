@@ -18,6 +18,9 @@ import RevealerAction from "./actions/RevealerAction";
 import CuratorAction from "./actions/CuratorAction";
 import AlphaWolfAction from "./actions/AlphaWolfAction";
 import MysticWolfAction from "./actions/MysticWolfAction";
+import ExposerAction from "./actions/ExposerAction";
+import BodySnatcherAction from "./actions/BodySnatcherAction";
+import TheThingAction from "./actions/TheThingAction";
 
 interface Props {
   roomState: SerializableGameRoom;
@@ -301,6 +304,221 @@ export default function NightPhase({
             onSubActionSubmit={handleSubAction}
           />
         );
+
+      // ── ONUA roles ──────────────────────────────────────────────────────────
+
+      case "Oracle":
+        return (
+          <ViewPlayerAction
+            players={others}
+            shieldedPlayerId={shielded}
+            prompt={prompt}
+            onSubmit={handleSubmit}
+          />
+        );
+
+      case "Alien":
+      case "Groob":
+      case "Zerb":
+        return (
+          <NoAction
+            roleName={roleName}
+            reason="You wake up to see the other Aliens. Your result will be shown after."
+            submissionsCount={submissionsCount}
+            onSubmit={handleSubmit}
+            submitted={submitted}
+          />
+        );
+
+      case "SyntheticAlien":
+        return (
+          <NoAction
+            roleName={roleName}
+            reason="You see the Aliens, but they cannot see you. You win only if you are eliminated."
+            submissionsCount={submissionsCount}
+            onSubmit={handleSubmit}
+            submitted={submitted}
+          />
+        );
+
+      case "Leader":
+        return (
+          <NoAction
+            roleName={roleName}
+            reason="After the Aliens wake, you will see all of them. Your result will be shown after."
+            submissionsCount={submissionsCount}
+            onSubmit={handleSubmit}
+            submitted={submitted}
+          />
+        );
+
+      case "Cow":
+        return (
+          <NoAction
+            roleName={roleName}
+            reason="You hold out your fist. An Alien neighbor will tap it if one is adjacent. Result shown after."
+            submissionsCount={submissionsCount}
+            onSubmit={handleSubmit}
+            submitted={submitted}
+          />
+        );
+
+      case "Psychic":
+        return (
+          <ViewCenterAction
+            prompt={prompt}
+            count={1}
+            onSubmit={handleSubmit}
+          />
+        );
+
+      case "Exposer":
+        return <ExposerAction prompt={prompt} onSubmit={handleSubmit} />;
+
+      case "Rascal":
+        return (
+          <NoAction
+            roleName={roleName}
+            reason="The server may secretly shuffle some cards. Your result will be shown after."
+            submissionsCount={submissionsCount}
+            onSubmit={handleSubmit}
+            submitted={submitted}
+          />
+        );
+
+      case "Blob":
+        return (
+          <NoAction
+            roleName={roleName}
+            reason="You never wake at night. Your neighbors are absorbed into the Blob."
+            submissionsCount={submissionsCount}
+            onSubmit={handleSubmit}
+            submitted={submitted}
+          />
+        );
+
+      // ── Bonus Pack roles ─────────────────────────────────────────────────────
+
+      case "Squire":
+        return (
+          <NoAction
+            roleName={roleName}
+            reason="You wake after the Minion and see who the Werewolves are. Your result will be shown after."
+            submissionsCount={submissionsCount}
+            onSubmit={handleSubmit}
+            submitted={submitted}
+          />
+        );
+
+      case "ApprenticeTanner":
+        return (
+          <NoAction
+            roleName={roleName}
+            reason="You wake up and the Tanner sticks out their thumb. You win if the Tanner is eliminated, or (if no Tanner) if you are eliminated. Your result will be shown after."
+            submissionsCount={submissionsCount}
+            onSubmit={handleSubmit}
+            submitted={submitted}
+          />
+        );
+
+      case "AuraSeer":
+        return (
+          <NoAction
+            roleName={roleName}
+            reason="You wake after the Troublemaker and Village Idiot. All players who have viewed or moved a card stick out their thumbs. Your result will be shown after."
+            submissionsCount={submissionsCount}
+            onSubmit={handleSubmit}
+            submitted={submitted}
+          />
+        );
+
+      case "Beholder":
+        return (
+          <NoAction
+            roleName={roleName}
+            reason="You wake up and the Seer and Apprentice Seer stick out their thumbs. You may also view their cards. Your result will be shown after."
+            submissionsCount={submissionsCount}
+            onSubmit={handleSubmit}
+            submitted={submitted}
+          />
+        );
+
+      case "BodySnatcher":
+        return (
+          <BodySnatcherAction
+            players={players}
+            myPlayerId={myPlayerId}
+            shieldedPlayerId={shielded}
+            prompt={prompt}
+            onSubmit={handleSubmit}
+          />
+        );
+
+      case "TheThing": {
+        const idx = players.findIndex((p) => p.id === myPlayerId);
+        const leftNeighbor = idx >= 0 ? players[(idx - 1 + players.length) % players.length] : null;
+        const rightNeighbor = idx >= 0 ? players[(idx + 1) % players.length] : null;
+        const leftName = leftNeighbor && leftNeighbor.id !== myPlayerId ? leftNeighbor.name : "left neighbor";
+        const rightName = rightNeighbor && rightNeighbor.id !== myPlayerId ? rightNeighbor.name : "right neighbor";
+        return (
+          <TheThingAction
+            leftNeighborName={leftName}
+            rightNeighborName={rightName}
+            prompt={prompt}
+            onSubmit={handleSubmit}
+          />
+        );
+      }
+
+      case "Empath":
+        return (
+          <NoAction
+            roleName={roleName}
+            reason="You wake up and sense the roles of your neighbors. Your result will be shown after."
+            submissionsCount={submissionsCount}
+            onSubmit={handleSubmit}
+            submitted={submitted}
+          />
+        );
+
+      case "Cursed":
+        return (
+          <NoAction
+            roleName={roleName}
+            reason="You do not wake at night. You are on the Village team unless a Werewolf votes for you during the vote phase."
+            submissionsCount={submissionsCount}
+            onSubmit={handleSubmit}
+            submitted={submitted}
+          />
+        );
+
+      case "Prince":
+        return (
+          <NoAction
+            roleName={roleName}
+            reason="You do not wake at night. Votes against you do not count — if you receive the most votes, the next highest-voted player is eliminated instead."
+            submissionsCount={submissionsCount}
+            onSubmit={handleSubmit}
+            submitted={submitted}
+          />
+        );
+
+      case "Mortician": {
+        const idx = players.findIndex((p) => p.id === myPlayerId);
+        const leftNeighbor = idx >= 0 ? players[(idx - 1 + players.length) % players.length] : null;
+        const rightNeighbor = idx >= 0 ? players[(idx + 1) % players.length] : null;
+        const neighborPlayers = [leftNeighbor, rightNeighbor]
+          .filter((p): p is typeof players[number] => p !== null && p.id !== myPlayerId)
+          .filter((p, i, arr) => arr.findIndex((q) => q.id === p.id) === i);
+        return (
+          <ViewPlayerAction
+            players={neighborPlayers}
+            shieldedPlayerId={shielded}
+            prompt={prompt}
+            onSubmit={handleSubmit}
+          />
+        );
+      }
 
       default:
         return (

@@ -43,6 +43,7 @@ function makeRoom(
     doppelgangerSubActionNeeded: false,
     witchPeekedCard: null,
     revealedPlayerIds: new Set(),
+    revealedCenterIndices: new Set(),
     discussionEndTime: null,
     discussionMinutes: 5,
     assignedArtifacts: new Map(),

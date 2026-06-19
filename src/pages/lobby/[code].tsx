@@ -29,7 +29,7 @@ const LobbyPage: NextPage = () => {
     doppelgangerViewedRole,
     witchCenterCard,
     submissionsCount,
-    isConnected,
+
     error,
     wasKicked,
     emit,
@@ -197,15 +197,33 @@ const LobbyPage: NextPage = () => {
             />
 
             {/* Start Game */}
-            {isHost && (
-              <button
-                onClick={handleStartGame}
-                disabled={roomState.selectedRoles.length !== roomState.players.length + 3}
-                className="w-full bg-green-600 hover:bg-green-500 active:scale-95 transition-all text-white font-bold py-4 rounded-xl text-lg disabled:opacity-40"
-              >
-                Start Game
-              </button>
-            )}
+            {isHost && (() => {
+              const sel = roomState.selectedRoles;
+              const required = roomState.players.length + 3;
+              const masonCount = sel.filter((r) => r === "Mason").length;
+              const hasWerewolf = sel.some((r) =>
+                ["Werewolf", "AlphaWolf", "MysticWolf", "DreamWolf"].includes(r)
+              );
+              const groobCount = sel.filter((r) => r === "Groob").length;
+              const zerbCount = sel.filter((r) => r === "Zerb").length;
+              const syntheticAlienCount = sel.filter((r) => r === "SyntheticAlien").length;
+              const alienCount = sel.filter((r) => r === "Alien").length;
+              const canStart =
+                sel.length === required &&
+                hasWerewolf &&
+                masonCount !== 1 &&
+                groobCount === zerbCount &&
+                (syntheticAlienCount === 0 || alienCount > 0);
+              return (
+                <button
+                  onClick={handleStartGame}
+                  disabled={!canStart}
+                  className="w-full bg-green-600 hover:bg-green-500 active:scale-95 transition-all text-white font-bold py-4 rounded-xl text-lg disabled:opacity-40"
+                >
+                  Start Game
+                </button>
+              );
+            })()}
             {!isHost && (
               <p className="text-center text-gray-500 text-sm">
                 Waiting for host to start the game...

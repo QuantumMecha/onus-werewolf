@@ -69,6 +69,7 @@ export function createRoom(
     doppelgangerSubActionNeeded: false,
     witchPeekedCard: null,
     revealedPlayerIds: new Set(),
+    revealedCenterIndices: new Set(),
     discussionEndTime: null,
     discussionMinutes: 5,
     assignedArtifacts: new Map(),
@@ -238,6 +239,7 @@ export function startGame(
   room.witchPeekedCard = null;
   room.shieldedPlayerId = null;
   room.revealedPlayerIds = new Set();
+  room.revealedCenterIndices = new Set();
   room.assignedArtifacts = new Map();
   room.votes = new Map();
   room.eliminatedPlayerIds = [];
@@ -281,7 +283,9 @@ export function submitNightAction(
     const roleDef = getRoleDefinition(viewedRole);
     const needsSubAction =
       roleDef.hasNightAction &&
-      !["Werewolf", "AlphaWolf", "MysticWolf", "DreamWolf", "Mason", "Minion", "Insomniac"].includes(viewedRole);
+      !["Werewolf", "AlphaWolf", "MysticWolf", "DreamWolf", "Mason", "Minion", "Insomniac",
+        "Alien", "Groob", "Zerb", "SyntheticAlien", "Leader", "Cow", "Rascal", "Blob",
+        "Squire", "Beholder", "TheThing", "Empath"].includes(viewedRole);
 
     room.doppelgangerSubActionNeeded = needsSubAction;
 
@@ -409,6 +413,7 @@ export function resetGame(
   room.doppelgangerSubActionNeeded = false;
   room.witchPeekedCard = null;
   room.revealedPlayerIds = new Set();
+  room.revealedCenterIndices = new Set();
   room.discussionEndTime = null;
   room.assignedArtifacts = new Map();
   room.votes = new Map();
@@ -440,6 +445,7 @@ export function serializeRoom(room: GameRoom): SerializableGameRoom {
     discussionMinutes: room.discussionMinutes,
     votesSubmittedCount: room.votes.size,
     revealedPlayerIds: [...room.revealedPlayerIds],
+    revealedCenterIndices: [...room.revealedCenterIndices],
     shieldedPlayerId: room.shieldedPlayerId,
   };
 
