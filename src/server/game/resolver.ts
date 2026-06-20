@@ -21,6 +21,7 @@ interface ResolutionCtx {
   playerOrder: string[];
   thingTappedPlayerIds: Set<string>;
   viewedOrMovedIds: Set<string>;
+  movedPlayerIds: Set<string>;
 }
 
 function deepCloneCtx(room: GameRoom): ResolutionCtx {
@@ -40,6 +41,7 @@ function deepCloneCtx(room: GameRoom): ResolutionCtx {
     playerOrder: [...room.players.keys()],
     thingTappedPlayerIds: new Set(),
     viewedOrMovedIds: new Set(),
+    movedPlayerIds: new Set(),
   };
 }
 
@@ -144,6 +146,7 @@ function resolveAlphaWolf(
     const oldCard = ctx.playerCards.get(targetId) ?? "Villager";
     ctx.playerCards.set(targetId, ctx.alphaCenterCard);
     ctx.alphaCenterCard = oldCard;
+    ctx.movedPlayerIds.add(targetId);
 
     return {
       type: "swap",
@@ -302,12 +305,14 @@ function resolvePI(
 
     if (WEREWOLF_ROLES.includes(role)) {
       ctx.playerCards.set(playerId, role);
+      ctx.movedPlayerIds.add(playerId);
       viewedCards.push({ label: "You saw a werewolf — you are now a Werewolf!", role });
       break;
     }
 
     if (role === "Tanner") {
       ctx.playerCards.set(playerId, "Tanner");
+      ctx.movedPlayerIds.add(playerId);
       viewedCards.push({ label: "You saw the Tanner — you are now a Tanner!", role: "Tanner" });
       break;
     }
@@ -334,6 +339,8 @@ function resolveRobber(
 
     ctx.playerCards.set(playerId, theirCard);
     ctx.playerCards.set(targetId, myCard);
+    ctx.movedPlayerIds.add(playerId);
+    ctx.movedPlayerIds.add(targetId);
 
     return {
       type: "swap",
@@ -364,6 +371,7 @@ function resolveWitch(
 
     ctx.centerCards[centerIndex] = targetCard;
     ctx.playerCards.set(targetId, centerCard);
+    ctx.movedPlayerIds.add(targetId);
 
     const newMyCard = ctx.playerCards.get(playerId);
     return {
@@ -399,6 +407,8 @@ function resolveTroublemaker(
 
     ctx.playerCards.set(playerA, cardB);
     ctx.playerCards.set(playerB, cardA);
+    ctx.movedPlayerIds.add(playerA);
+    ctx.movedPlayerIds.add(playerB);
 
     return {
       type: "swap",
@@ -438,7 +448,10 @@ function resolveVillageIdiot(
       cards.push(first);
     }
 
-    rotatable.forEach((id, i) => ctx.playerCards.set(id, cards[i]!));
+    rotatable.forEach((id, i) => {
+      ctx.playerCards.set(id, cards[i]!);
+      ctx.movedPlayerIds.add(id);
+    });
 
     return {
       type: "swap",
@@ -462,6 +475,7 @@ function resolveDrunk(
 
     ctx.centerCards[action.centerIndex] = myCard;
     ctx.playerCards.set(playerId, centerCard);
+    ctx.movedPlayerIds.add(playerId);
 
     return {
       type: "swap",
@@ -719,6 +733,8 @@ function resolveBodySnatcher(
     // Body Snatcher takes the target's card; target receives the Body Snatcher card
     ctx.playerCards.set(playerId, targetCard);
     ctx.playerCards.set(targetPlayerId, "BodySnatcher");
+    ctx.movedPlayerIds.add(playerId);
+    ctx.movedPlayerIds.add(targetPlayerId);
     return {
       type: "swap",
       yourNewRole: targetCard,
@@ -996,6 +1012,8 @@ function resolveRascal(ctx: ResolutionCtx, playerId: string): ActionResult {
   const cardB = ctx.playerCards.get(b) ?? "Villager";
   ctx.playerCards.set(a, cardB);
   ctx.playerCards.set(b, cardA);
+  ctx.movedPlayerIds.add(a);
+  ctx.movedPlayerIds.add(b);
 
   return {
     type: "swap",
@@ -1217,6 +1235,7 @@ export function resolveNightActions(room: GameRoom): Map<string, ActionResult> {
   room.revealedPlayerIds = ctx.revealedPlayerIds;
   room.revealedCenterIndices = ctx.revealedCenterIndices;
   room.assignedArtifacts = ctx.assignedArtifacts;
+  room.movedPlayerIds = [...ctx.movedPlayerIds];
   room.nightResults = results;
   room.phase = "night-result";
 

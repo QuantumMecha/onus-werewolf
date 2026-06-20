@@ -131,6 +131,7 @@ export interface SerializableGameRoom {
   discussionEndTime: number | null;
   discussionMinutes: number;
   votesSubmittedCount: number;
+  voteEndTime: number | null;
   revealedPlayerIds: string[];
   revealedCenterIndices: number[];
   shieldedPlayerId?: string | null;
@@ -139,6 +140,8 @@ export interface SerializableGameRoom {
   eliminatedPlayerIds?: string[];
   winners?: WinnerResult[];
   finalCards?: { playerId: string; role: RoleType; originalRole: RoleType }[];
+  centerFinalCards?: [RoleType, RoleType, RoleType];
+  movedPlayerIds?: string[];
   assignedArtifacts?: { playerId: string; artifact: ArtifactType }[];
 }
 
@@ -190,10 +193,12 @@ export interface GameRoom {
 
   // Vote phase
   votes: Map<string, string | null>;
+  voteEndTime: number | null;
 
   // Result
   eliminatedPlayerIds: string[];
   winners: WinnerResult[];
+  movedPlayerIds: string[];
 
   createdAt: number;
 }

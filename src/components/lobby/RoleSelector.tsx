@@ -1,6 +1,6 @@
-import { useState } from "react";
 import type { RoleType } from "~/server/store/types";
-import { ROLE_DEFINITIONS, WEREWOLF_ROLES, ALIEN_EXPANSION_ROLES, BONUS_PACK_ROLES, type RoleDefinition } from "~/server/game/roles";
+import { ROLE_DEFINITIONS, WEREWOLF_ROLES, ALIEN_EXPANSION_ROLES, BONUS_PACK_ROLES } from "~/server/game/roles";
+import type { RoleDefinition } from "~/server/game/roles";
 
 const TEAM_COLORS: Record<string, string> = {
   village: "border-blue-500 bg-blue-500/10",
@@ -49,8 +49,6 @@ export default function RoleSelector({
   discussionMinutes,
   onSetTimer,
 }: Props) {
-  const [modalRole, setModalRole] = useState<RoleDefinition | null>(null);
-
   const required = playerCount + 3;
 
   // Mason ×2 and Alien ×2 are allowed; all other roles are unique.
@@ -115,18 +113,16 @@ export default function RoleSelector({
   function RoleCard({ def, selected }: { def: RoleDefinition; selected: boolean }) {
     return (
       <div
-        className={`border rounded-xl p-3 cursor-pointer transition-all active:scale-95 ${
+        className={`border rounded-xl p-3 transition-all active:scale-95 ${
           TEAM_COLORS[def.team]
-        } ${isHost ? "hover:opacity-80" : ""}`}
+        } ${isHost ? "cursor-pointer hover:opacity-80" : ""}`}
         onClick={() => {
           if (isHost) {
             selected ? removeRole(def.type) : addRole(def.type);
-          } else {
-            setModalRole(def);
           }
         }}
       >
-        <div className="flex items-start justify-between gap-1 mb-2">
+        <div className="mb-2">
           <img
             src={def.iconUrl}
             alt=""
@@ -137,15 +133,6 @@ export default function RoleSelector({
               (e.target as HTMLImageElement).style.display = "none";
             }}
           />
-          <button
-            className="text-indigo-400 hover:text-white text-xs flex-shrink-0"
-            onClick={(e) => {
-              e.stopPropagation();
-              setModalRole(def);
-            }}
-          >
-            ℹ
-          </button>
         </div>
         <p className="text-white font-semibold text-sm leading-snug">{def.name}</p>
         <span
@@ -275,55 +262,6 @@ export default function RoleSelector({
         </div>
       )}
 
-      {/* Role description modal */}
-      {modalRole && (
-        <div
-          className="fixed inset-0 bg-black/70 z-50 flex items-end justify-center p-4"
-          onClick={() => setModalRole(null)}
-        >
-          <div
-            className={`w-full max-w-sm bg-gray-900 border ${
-              TEAM_COLORS[modalRole.team]
-            } rounded-2xl p-5`}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between mb-3 gap-3">
-              <div className="flex items-center gap-3">
-                <img
-                  src={modalRole.iconUrl}
-                  alt=""
-                  width={48}
-                  height={48}
-                  className="opacity-90 flex-shrink-0"
-                  onError={(e) => {
-                    (e.target as HTMLImageElement).style.display = "none";
-                  }}
-                />
-                <div>
-                  <h3 className="text-white font-bold text-lg">{modalRole.name}</h3>
-                  <span
-                    className={`inline-block text-xs px-2 py-0.5 rounded mt-0.5 ${
-                      TEAM_BADGE[modalRole.team]
-                    }`}
-                  >
-                    {TEAM_LABEL[modalRole.team]} Team
-                  </span>
-                </div>
-              </div>
-              <button
-                onClick={() => setModalRole(null)}
-                className="text-gray-400 hover:text-white text-2xl leading-none flex-shrink-0"
-              >
-                ×
-              </button>
-            </div>
-            <p className="text-gray-300 text-sm leading-relaxed">{modalRole.description}</p>
-            {modalRole.wakeOrder !== null && (
-              <p className="text-indigo-400 text-xs mt-3">Wake order: {modalRole.wakeOrder}</p>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

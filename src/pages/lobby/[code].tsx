@@ -14,6 +14,7 @@ import NightResult from "~/components/game/NightResult";
 import DayPhase from "~/components/game/DayPhase";
 import VotePhase from "~/components/game/VotePhase";
 import ResultPhase from "~/components/game/ResultPhase";
+import RolesModal from "~/components/game/RolesModal";
 
 const LobbyPage: NextPage = () => {
   const router = useRouter();
@@ -145,11 +146,20 @@ const LobbyPage: NextPage = () => {
 
   const phase = roomState.phase;
 
+  const showRolesButton = phase !== "vote" && roomState.selectedRoles.length > 0;
+
   return (
     <>
       <Head>
         <title>ONUS Werewolf — {roomCode}</title>
       </Head>
+
+      {/* ── Floating Roles button (all phases except vote) ── */}
+      {showRolesButton && (
+        <div className="fixed top-4 right-4 z-40">
+          <RolesModal selectedRoles={roomState.selectedRoles} />
+        </div>
+      )}
 
       {/* ── LOBBY ── */}
       {phase === "lobby" && (
@@ -253,6 +263,8 @@ const LobbyPage: NextPage = () => {
         <NightResult
           result={nightResult}
           isHost={isHost}
+          players={roomState.players}
+          myPlayerId={playerId ?? ""}
           onContinue={handleStartDay}
         />
       )}

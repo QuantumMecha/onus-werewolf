@@ -1,6 +1,6 @@
 import { useState } from "react";
-import type { SerializablePlayer, NightAction, RoleType } from "~/server/store/types";
-import { ROLE_DEFINITIONS } from "~/server/game/roles";
+import type { SerializablePlayer, NightAction, RoleType, ArtifactType } from "~/server/store/types";
+import { ROLE_DEFINITIONS, ALL_ARTIFACTS, ARTIFACT_DEFINITIONS } from "~/server/game/roles";
 
 // Roles that have sub-actions the Doppelganger can copy
 const ROLES_WITH_SUBACTION: RoleType[] = [
@@ -17,6 +17,11 @@ const ROLES_WITH_SUBACTION: RoleType[] = [
   "MysticWolf",
   "Sentinel",
   "VillageIdiot",
+  "Oracle",
+  "Psychic",
+  "Exposer",
+  "Mortician",
+  "BodySnatcher",
 ];
 
 interface Props {
@@ -138,6 +143,8 @@ function DoppelgangerSubAction({
   const [selectedPlayer2, setSelectedPlayer2] = useState<string | null>(null);
   const [centerIndex, setCenterIndex] = useState<0 | 1 | 2 | null>(null);
   const [direction, setDirection] = useState<"left" | "right" | "skip" | null>(null);
+  const [selectedArtifact, setSelectedArtifact] = useState<ArtifactType | null>(null);
+  const [exposerIndices, setExposerIndices] = useState<Set<0 | 1 | 2>>(new Set());
 
   const others = players.filter((p) => p.id !== myPlayerId);
   const targets = others.filter((p) => p.id !== shieldedPlayerId);
@@ -185,6 +192,24 @@ function DoppelgangerSubAction({
       case "MysticWolf":
         if (selectedPlayer) return { type: "view-player", targetPlayerId: selectedPlayer };
         return null;
+      case "Curator":
+        if (selectedPlayer && selectedArtifact)
+          return { type: "curator", targetPlayerId: selectedPlayer, artifact: selectedArtifact };
+        return null;
+      case "Oracle":
+      case "Mortician":
+        if (selectedPlayer) return { type: "view-player", targetPlayerId: selectedPlayer };
+        return null;
+      case "Psychic":
+        if (centerIndex !== null) return { type: "view-center", centerIndex };
+        return null;
+      case "Exposer":
+        if (exposerIndices.size > 0)
+          return { type: "exposer", centerIndices: [...exposerIndices] as (0 | 1 | 2)[] };
+        return null;
+      case "BodySnatcher":
+        if (selectedPlayer) return { type: "body-snatcher", targetPlayerId: selectedPlayer };
+        return null;
       default:
         return null;
     }
@@ -193,8 +218,10 @@ function DoppelgangerSubAction({
   const action = buildAction();
 
   const needsSecondPlayer = ["Troublemaker", "ParanormalInvestigator"].includes(role);
-  const needsCenter = ["ApprenticeSeer", "Drunk"].includes(role);
+  const needsCenter = ["ApprenticeSeer", "Drunk", "Psychic"].includes(role);
   const needsDirection = role === "VillageIdiot";
+  const needsArtifact = role === "Curator";
+  const needsExposer = role === "Exposer";
 
   return (
     <div className="space-y-4">
@@ -205,7 +232,7 @@ function DoppelgangerSubAction({
       <p className="text-indigo-200 text-sm">{actionPrompt}</p>
 
       {/* Player selector(s) */}
-      {!needsCenter && !needsDirection && (
+      {!needsCenter && !needsDirection && !needsExposer && (
         <div className="space-y-2">
           {targets.map((p) => (
             <button
@@ -250,6 +277,57 @@ function DoppelgangerSubAction({
         </div>
       )}
 
+      {/* Artifact selector (Curator) */}
+      {needsArtifact && (
+        <div className="space-y-2">
+          <p className="text-indigo-400 text-xs uppercase tracking-wider">Choose an artifact</p>
+          {ALL_ARTIFACTS.map((art) => {
+            const def = ARTIFACT_DEFINITIONS[art];
+            return (
+              <button
+                key={art}
+                onClick={() => setSelectedArtifact(art as ArtifactType)}
+                className={`w-full px-4 py-3 rounded-xl border-2 text-left transition-all active:scale-95 ${
+                  selectedArtifact === art
+                    ? "border-amber-400 bg-amber-900/50"
+                    : "border-indigo-800 bg-indigo-900/50 hover:border-indigo-600"
+                }`}
+              >
+                <div className="text-white font-medium text-sm">{def?.name}</div>
+                <div className="text-indigo-300 text-xs mt-0.5">{def?.description}</div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Exposer center card multi-select */}
+      {needsExposer && (
+        <div className="space-y-2">
+          {([0, 1, 2] as const).map((idx) => {
+            const label = ["Center Left", "Center Middle", "Center Right"][idx];
+            const sel = exposerIndices.has(idx);
+            return (
+              <button
+                key={idx}
+                onClick={() => {
+                  const next = new Set(exposerIndices);
+                  if (sel) next.delete(idx); else next.add(idx);
+                  setExposerIndices(next);
+                }}
+                className={`w-full px-4 py-4 rounded-xl border-2 text-left transition-all active:scale-95 ${
+                  sel
+                    ? "border-indigo-400 bg-indigo-700"
+                    : "border-indigo-800 bg-indigo-900/50 hover:border-indigo-600"
+                }`}
+              >
+                <span className="text-white font-medium">{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Direction selector */}
       {needsDirection && (
         <div className="space-y-2">
@@ -277,7 +355,7 @@ function DoppelgangerSubAction({
         >
           Confirm Action
         </button>
-        {["Revealer", "Sentinel", "ParanormalInvestigator", "MysticWolf", "AlphaWolf"].includes(
+        {["Revealer", "Sentinel", "ParanormalInvestigator", "MysticWolf", "AlphaWolf", "Oracle", "Mortician", "BodySnatcher"].includes(
           role
         ) && (
           <button

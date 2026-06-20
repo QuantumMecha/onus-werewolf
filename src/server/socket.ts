@@ -19,6 +19,7 @@ import {
   resetGame,
   serializeRoom,
   allSubmitted,
+  VOTE_TIMER_SECONDS,
 } from "./store/gameStore";
 import { resolveNightActions } from "./game/resolver";
 import { resolveEliminations, evaluateWinners } from "./game/winConditions";
@@ -244,6 +245,7 @@ export function registerSocketHandlers(io: SocketIOServer): void {
           if (r && r.phase === "day") {
             endDiscussion(room.code);
             emitRoomState(io, room.code);
+            scheduleVoteTimeout(io, room.code);
           }
         }, remaining);
       }
@@ -260,6 +262,7 @@ export function registerSocketHandlers(io: SocketIOServer): void {
 
       endDiscussion(room.code);
       emitRoomState(io, room.code);
+      scheduleVoteTimeout(io, room.code);
     });
 
     // ── game:vote ─────────────────────────────────────────────────────────────
@@ -276,15 +279,7 @@ export function registerSocketHandlers(io: SocketIOServer): void {
       }
 
       if (result.status === "all-voted") {
-        // Resolve eliminations and winners
-        const eliminated = resolveEliminations(result.room);
-        const winners = evaluateWinners(result.room, eliminated);
-
-        result.room.eliminatedPlayerIds = eliminated;
-        result.room.winners = winners;
-        result.room.phase = "result";
-
-        emitRoomState(io, room.code);
+        resolveVotesAndFinish(io, room.code);
         return;
       }
 
@@ -313,6 +308,38 @@ export function registerSocketHandlers(io: SocketIOServer): void {
       emitRoomState(io, room.code);
     });
   });
+}
+
+// ─── Vote timeout helper ──────────────────────────────────────────────────────
+
+function resolveVotesAndFinish(io: SocketIOServer, roomCode: string): void {
+  const room = getRoom(roomCode);
+  if (!room || room.phase !== "vote") return;
+
+  const eliminated = resolveEliminations(room);
+  const winners = evaluateWinners(room, eliminated);
+
+  room.eliminatedPlayerIds = eliminated;
+  room.winners = winners;
+  room.phase = "result";
+
+  emitRoomState(io, roomCode);
+}
+
+function scheduleVoteTimeout(io: SocketIOServer, roomCode: string): void {
+  setTimeout(() => {
+    const room = getRoom(roomCode);
+    if (!room || room.phase !== "vote") return;
+
+    // Auto-submit null (no kill) for every player who hasn't voted yet
+    for (const playerId of room.players.keys()) {
+      if (!room.votes.has(playerId)) {
+        room.votes.set(playerId, null);
+      }
+    }
+
+    resolveVotesAndFinish(io, roomCode);
+  }, VOTE_TIMER_SECONDS * 1000);
 }
 
 // ─── Night resolution helper ──────────────────────────────────────────────────

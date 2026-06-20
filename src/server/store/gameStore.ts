@@ -74,8 +74,10 @@ export function createRoom(
     discussionMinutes: 5,
     assignedArtifacts: new Map(),
     votes: new Map(),
+    voteEndTime: null,
     eliminatedPlayerIds: [],
     winners: [],
+    movedPlayerIds: [],
     createdAt: Date.now(),
   };
   rooms.set(code, room);
@@ -242,8 +244,10 @@ export function startGame(
   room.revealedCenterIndices = new Set();
   room.assignedArtifacts = new Map();
   room.votes = new Map();
+  room.voteEndTime = null;
   room.eliminatedPlayerIds = [];
   room.winners = [];
+  room.movedPlayerIds = [];
 
   return { room };
 }
@@ -358,6 +362,8 @@ export function startDay(
   return { room };
 }
 
+export const VOTE_TIMER_SECONDS = 60;
+
 export function endDiscussion(
   code: string
 ): { room: GameRoom } | { error: string } {
@@ -366,6 +372,7 @@ export function endDiscussion(
   if (room.phase !== "day") return { error: "Not in day phase" };
   room.phase = "vote";
   room.discussionEndTime = null;
+  room.voteEndTime = Date.now() + VOTE_TIMER_SECONDS * 1000;
   return { room };
 }
 
@@ -417,8 +424,10 @@ export function resetGame(
   room.discussionEndTime = null;
   room.assignedArtifacts = new Map();
   room.votes = new Map();
+  room.voteEndTime = null;
   room.eliminatedPlayerIds = [];
   room.winners = [];
+  room.movedPlayerIds = [];
 
   return { room };
 }
@@ -444,6 +453,7 @@ export function serializeRoom(room: GameRoom): SerializableGameRoom {
     discussionEndTime: room.discussionEndTime,
     discussionMinutes: room.discussionMinutes,
     votesSubmittedCount: room.votes.size,
+    voteEndTime: room.voteEndTime,
     revealedPlayerIds: [...room.revealedPlayerIds],
     revealedCenterIndices: [...room.revealedCenterIndices],
     shieldedPlayerId: room.shieldedPlayerId,
@@ -457,6 +467,8 @@ export function serializeRoom(room: GameRoom): SerializableGameRoom {
       role: room.playerCards.get(id)!,
       originalRole: room.originalCards.get(id)!,
     }));
+    base.centerFinalCards = room.centerCards;
+    base.movedPlayerIds = room.movedPlayerIds;
     base.assignedArtifacts = [...room.assignedArtifacts.entries()].map(
       ([playerId, artifact]) => ({ playerId, artifact })
     );
