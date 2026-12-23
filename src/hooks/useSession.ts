@@ -1,119 +1,72 @@
-import { useState, useEffect, useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
 
-interface SessionData {
+interface Session {
   playerId: string;
-  createdAt: string;       // ISO date YYYY-MM-DD
-  lastLobbyCode: string | null;
-  playerName: string | null;
+  name: string;
+  /** The last game this browser was in, and when, for the "back to game" button. */
+  lastCode: string | null;
+  lastSeen: number;
 }
 
-const STORAGE_KEY = "onus_session";
+const STORAGE_KEY = "onus_player";
+const FORGET_GAME_MS = 6 * 60 * 60 * 1000;
 
-function todayStr(): string {
-  return new Date().toISOString().slice(0, 10);
-}
+const EMPTY: Session = { playerId: "", name: "", lastCode: null, lastSeen: 0 };
 
-// Returns "1", "2", ... when ?devPlayer=N is in the URL; null otherwise.
-// Only safe to call on the client (returns null during SSR).
-function getDevPlayer(): string | null {
-  if (typeof window === "undefined") return null;
-  return new URLSearchParams(window.location.search).get("devPlayer");
-}
-
-function loadSession(): SessionData {
-  if (typeof window === "undefined") {
-    return { playerId: "", createdAt: "", lastLobbyCode: null, playerName: null };
-  }
+function load(): Session {
+  let saved: Partial<Session> = {};
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as SessionData;
-      if (parsed.createdAt === todayStr()) return parsed;
-    }
+    saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") as Partial<Session>;
   } catch {
-    // ignore parse errors
+    // Unreadable or blocked storage: start fresh
   }
-  const fresh: SessionData = {
-    playerId: uuidv4(),
-    createdAt: todayStr(),
-    lastLobbyCode: null,
-    playerName: null,
+  const stale = Date.now() - (saved.lastSeen ?? 0) > FORGET_GAME_MS;
+  return {
+    playerId: saved.playerId || uuidv4(),
+    name: saved.name ?? "",
+    lastCode: stale ? null : (saved.lastCode ?? null),
+    lastSeen: saved.lastSeen ?? 0,
   };
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
-  return fresh;
 }
 
+/**
+ * Who this browser is. The id stays the same between visits, so reloading the
+ * page or coming back later puts you in your own seat again.
+ *
+ * On the /dev page every frame gets its own fixed player instead (?devPlayer=N).
+ */
 export function useSession() {
-  // Detect dev mode. getDevPlayer() returns null on SSR (no window), so isDev
-  // starts false. We re-evaluate client-side in the hydration effect below.
-  const [isDev, setIsDev] = useState<boolean>(false);
-  const [devNum, setDevNum] = useState<string | null>(null);
+  const [session, setSession] = useState<Session>(EMPTY);
+  const [devPlayer, setDevPlayer] = useState<string | null>(null);
 
-  const [session, setSession] = useState<SessionData>(() => ({
-    playerId: "",
-    createdAt: "",
-    lastLobbyCode: null,
-    playerName: null,
-  }));
-
-  // Runs once on the client after hydration. Determines whether this is a dev
-  // iframe and sets the appropriate session without touching the real session.
   useEffect(() => {
-    const dp = getDevPlayer();
-    if (dp) {
-      // Dev iframe: use a fixed, deterministic ID derived from the URL param.
-      // Never read from or write to onus_session — no contamination possible.
-      setIsDev(true);
-      setDevNum(dp);
-      setSession({
-        playerId: `dev-p${dp}`,
-        createdAt: todayStr(),
-        lastLobbyCode: null,
-        playerName: `Player ${dp}`,
-      });
+    const dev =
+      process.env.NODE_ENV === "development"
+        ? new URLSearchParams(window.location.search).get("devPlayer")
+        : null;
+    if (dev) {
+      setDevPlayer(dev);
+      setSession({ ...EMPTY, playerId: `dev-p${dev}`, name: `Player ${dev}` });
     } else {
-      // Normal session: load from (or create in) localStorage.
-      setSession(loadSession());
+      setSession(load());
     }
   }, []);
 
-  // Stable updater. Updates in-memory state always; skips localStorage for dev sessions.
-  const persist = useCallback(
-    (updates: Partial<SessionData>) => {
-      setSession((prev) => {
-        const next = { ...prev, ...updates };
-        if (!isDev) {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-        }
-        return next;
-      });
-    },
-    [isDev]
+  useEffect(() => {
+    if (!session.playerId || session.playerId.startsWith("dev-")) return;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+    } catch {
+      // Private window: the game still works, it just won't be remembered
+    }
+  }, [session]);
+
+  const setName = useCallback((name: string) => setSession((s) => ({ ...s, name })), []);
+  const setLastCode = useCallback(
+    (lastCode: string | null) => setSession((s) => ({ ...s, lastCode, lastSeen: Date.now() })),
+    []
   );
 
-  const setLastLobbyCode = useCallback(
-    (code: string) => persist({ lastLobbyCode: code }),
-    [persist]
-  );
-
-  const setPlayerName = useCallback(
-    (name: string) => persist({ playerName: name }),
-    [persist]
-  );
-
-  const clearLobby = useCallback(
-    () => persist({ lastLobbyCode: null }),
-    [persist]
-  );
-
-  return {
-    playerId: session.playerId,
-    lastLobbyCode: session.lastLobbyCode,
-    playerName: session.playerName,
-    devNum,          // exposed so pages can detect dev mode without re-reading the URL
-    setLastLobbyCode,
-    setPlayerName,
-    clearLobby,
-  };
+  return { ...session, devPlayer, setName, setLastCode };
 }

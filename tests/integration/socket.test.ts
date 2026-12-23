@@ -1,334 +1,167 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Socket } from "socket.io-client";
-import {
-  createTestServer,
-  createTestClient,
-  connectAndWait,
-  waitForEvent,
-  waitForPhase,
-  type TestServer,
-} from "../helpers/testServer";
+import { connectAndWait, createTestClient, createTestServer, type TestServer } from "../helpers/testServer";
+import type { PrivateState, SerializableGameRoom } from "~/server/store/types";
+import { turnFor } from "~/server/game/actions";
 
 let server: TestServer;
-const clients: Socket[] = [];
+let people: Person[] = [];
+
+/** One browser: remembers the latest of everything the server sent it. */
+class Person {
+  room: SerializableGameRoom | null = null;
+  mine: PrivateState | null = null;
+  errors: string[] = [];
+  kicked = false;
+  constructor(readonly id: string, readonly socket: Socket) {
+    socket.on("room:state", (room: SerializableGameRoom, mine: PrivateState) => {
+      this.room = room;
+      this.mine = mine;
+    });
+    socket.on("room:error", (e: { message: string }) => this.errors.push(e.message));
+    socket.on("room:join-failed", (e: { message: string }) => this.errors.push(e.message));
+    socket.on("room:kicked", () => (this.kicked = true));
+  }
+}
+
+async function person(id: string): Promise<Person> {
+  const p = new Person(id, createTestClient(server.port));
+  people.push(p);
+  await connectAndWait(p.socket);
+  return p;
+}
+
+const until = (check: () => unknown) => vi.waitFor(() => expect(check()).toBeTruthy(), { timeout: 3000, interval: 5 });
+
+async function table(count = 3) {
+  const all: Person[] = [];
+  for (let i = 0; i < count; i++) all.push(await person(`p${i + 1}`));
+  const host = all[0]!;
+  host.socket.emit("room:create", { playerId: host.id, name: "P1" });
+  await until(() => host.room);
+  const code = host.room!.code;
+  for (const p of all.slice(1)) p.socket.emit("room:join", { playerId: p.id, name: p.id.toUpperCase(), roomCode: code });
+  await until(() => all.every((p) => p.room?.players.length === count));
+  return { all, host, code };
+}
+
+const DECK = ["Werewolf", "Seer", "Villager", "Villager", "Hunter", "Tanner"];
+
+async function startNight(count = 3) {
+  const t = await table(count);
+  t.host.socket.emit("room:set-roles", { roles: DECK });
+  t.host.socket.emit("room:start-game");
+  await until(() => t.all.every((p) => p.mine?.role));
+  return t;
+}
+
+async function toVote() {
+  const t = await startNight();
+  t.all.forEach((p) => p.socket.emit("game:night-action", { action: { players: [], centers: [] } }));
+  await until(() => t.all.every((p) => p.mine?.report));
+  t.host.socket.emit("game:start-day");
+  await until(() => t.host.room!.phase === "day");
+  t.host.socket.emit("game:end-discussion");
+  await until(() => t.all.every((p) => p.room!.phase === "vote"));
+  return t;
+}
 
 beforeEach(async () => {
   server = await createTestServer();
 });
-
 afterEach(() => {
-  for (const c of clients.splice(0)) {
-    c.disconnect();
-  }
+  people.forEach((p) => p.socket.disconnect());
+  people = [];
   server.close();
 });
 
-function newClient() {
-  const c = createTestClient(server.port);
-  clients.push(c);
-  return c;
-}
-
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-interface RoomState {
-  code: string;
-  phase: string;
-  players: { id: string; name: string; isHost: boolean }[];
-  selectedRoles: string[];
-  winners?: { team: string }[];
-  finalCards?: unknown[];
-}
-
-async function createRoom(hostSocket: Socket, playerId: string): Promise<{ code: string }> {
-  const createdP = waitForEvent<{ code: string }>(hostSocket, "room:created");
-  hostSocket.emit("room:create", { playerId, name: "Host" });
-  return createdP;
-}
-
-async function joinRoom(socket: Socket, playerId: string, name: string, code: string): Promise<RoomState> {
-  const stateP = waitForEvent<RoomState>(socket, "room:state");
-  socket.emit("room:join", { playerId, name, roomCode: code });
-  return stateP;
-}
-
-// ─── Tests ────────────────────────────────────────────────────────────────────
-
-describe("room lifecycle", () => {
-  it("host creates a room and receives room code", async () => {
-    const host = newClient();
-    await connectAndWait(host);
-    const { code } = await createRoom(host, "host1");
-    expect(code).toHaveLength(5);
+describe("a game over the wire", () => {
+  it("plays from lobby to result and back", async () => {
+    const { all, host } = await toVote();
+    all.forEach((p, i) => p.socket.emit("game:vote", { targetId: all[(i + 1) % 3]!.id }));
+    await until(() => all.every((p) => p.room!.result));
+    expect(host.room!.result!.eliminated).toEqual([]);
+    host.socket.emit("game:reset");
+    await until(() => all.every((p) => p.room!.phase === "lobby" && p.mine!.role === null));
   });
 
-  it("second player joins and host sees updated player list", async () => {
-    const host = newClient();
-    const bob = newClient();
-    await Promise.all([connectAndWait(host), connectAndWait(bob)]);
-
-    const { code } = await createRoom(host, "host1");
-    await waitForEvent<RoomState>(host, "room:state"); // drain state emitted by room:create
-
-    const hostStateP = waitForEvent<RoomState>(host, "room:state");
-    await joinRoom(bob, "bob1", "Bob", code);
-    const hostState = await hostStateP;
-
-    expect(hostState.players).toHaveLength(2);
-    expect(hostState.players.some((p) => p.name === "Bob")).toBe(true);
-  });
-
-  it("stale room code returns error event", async () => {
-    const c = newClient();
-    await connectAndWait(c);
-    const errP = waitForEvent<{ message: string }>(c, "room:error");
-    c.emit("room:join", { playerId: "x", name: "X", roomCode: "XXXXX" });
-    const err = await errP;
-    expect(err.message).toMatch(/not found/i);
-  });
-});
-
-describe("kick", () => {
-  it("kicked player receives room:kicked event", async () => {
-    const host = newClient();
-    const target = newClient();
-    await Promise.all([connectAndWait(host), connectAndWait(target)]);
-
-    const { code } = await createRoom(host, "hostX");
-    await joinRoom(target, "targetX", "Target", code);
-
-    const kickedP = waitForEvent<unknown>(target, "room:kicked");
-    host.emit("room:kick", { targetPlayerId: "targetX" });
-    await kickedP;
-  });
-});
-
-describe("full 3-player game", () => {
-  it("runs from lobby to result", async () => {
-    const [aSocket, bSocket, cSocket] = [newClient(), newClient(), newClient()];
-    await Promise.all([
-      connectAndWait(aSocket),
-      connectAndWait(bSocket),
-      connectAndWait(cSocket),
-    ]);
-
-    // 1. Host creates room
-    const { code } = await createRoom(aSocket, "pA");
-
-    // 2. All join
-    await joinRoom(bSocket, "pB", "Bob", code);
-    await joinRoom(cSocket, "pC", "Carol", code);
-
-    // 3. Host sets roles: 3 players + 3 center = 6 roles
-    const roles = ["Seer", "Werewolf", "Villager", "Tanner", "Robber", "Drunk"];
-    // Drain room:state from set-roles before setting up any start-game listener
-    const setRolesStateP = waitForEvent<RoomState>(aSocket, "room:state");
-    aSocket.emit("room:set-roles", { roles });
-    await setRolesStateP;
-
-    const setTimerStateP = waitForEvent<RoomState>(aSocket, "room:state");
-    aSocket.emit("game:set-timer", { minutes: 1 });
-    await setTimerStateP;
-
-    // 4. Start game — set up listeners AFTER draining previous states
-    const roleAP = waitForEvent<{ role: string }>(aSocket, "game:your-role");
-    const roleBP = waitForEvent<{ role: string }>(bSocket, "game:your-role");
-    const roleCP = waitForEvent<{ role: string }>(cSocket, "game:your-role");
-    const startStateP = waitForEvent<RoomState>(aSocket, "room:state");
-
-    aSocket.emit("room:start-game", {});
-    const [roleA, roleB, roleC, startState] = await Promise.all([roleAP, roleBP, roleCP, startStateP]);
-
-    expect(startState.phase).toBe("night-action");
-    expect(roleA.role).toBeDefined();
-    expect(roleB.role).toBeDefined();
-    expect(roleC.role).toBeDefined();
-
-    // 5. All submit no-action
-    const nightResultPs = [
-      waitForEvent<unknown>(aSocket, "game:night-result"),
-      waitForEvent<unknown>(bSocket, "game:night-result"),
-      waitForEvent<unknown>(cSocket, "game:night-result"),
-    ];
-
-    aSocket.emit("game:night-action", { action: { type: "no-action" } });
-    bSocket.emit("game:night-action", { action: { type: "no-action" } });
-    cSocket.emit("game:night-action", { action: { type: "no-action" } });
-
-    await Promise.all(nightResultPs);
-
-    // 6. Host starts day
-    const dayStateP = waitForEvent<RoomState>(aSocket, "room:state");
-    aSocket.emit("game:start-day", {});
-    const dayState = await dayStateP;
-    expect(dayState.phase).toBe("day");
-
-    // 7. Host ends discussion
-    const voteStateP = waitForEvent<RoomState>(aSocket, "room:state");
-    aSocket.emit("game:end-discussion", {});
-    const voteState = await voteStateP;
-    expect(voteState.phase).toBe("vote");
-
-    // 8. All vote — use waitForPhase to skip intermediate "vote" state updates
-    const resultStateP = waitForPhase(aSocket, "result", 8000);
-    aSocket.emit("game:vote", { targetId: "pB" });
-    bSocket.emit("game:vote", { targetId: "pC" });
-    cSocket.emit("game:vote", { targetId: "pB" });
-    const resultState = await resultStateP as unknown as RoomState;
-
-    expect(resultState.phase).toBe("result");
-    expect(resultState.winners).toBeDefined();
-    expect(resultState.winners!.length).toBeGreaterThan(0);
-  }, 15000);
-});
-
-describe("Doppelganger two-step flow", () => {
-  it("receives private game:doppelganger-viewed after step 1", async () => {
-    const [hostSocket, p2Socket] = [newClient(), newClient()];
-    await Promise.all([connectAndWait(hostSocket), connectAndWait(p2Socket)]);
-
-    const { code } = await createRoom(hostSocket, "pHost");
-    await joinRoom(p2Socket, "p2", "P2", code);
-
-    // Set Doppelganger + Villager + 3 center, drain the resulting state update
-    const setRolesP = waitForEvent<unknown>(hostSocket, "room:state");
-    hostSocket.emit("room:set-roles", {
-      roles: ["Doppelganger", "Villager", "Werewolf", "Seer", "Robber"],
-    });
-    await setRolesP;
-
-    // Start game, track who got Doppelganger
-    const roleHostP = waitForEvent<{ role: string }>(hostSocket, "game:your-role");
-    const roleP2P = waitForEvent<{ role: string }>(p2Socket, "game:your-role");
-    hostSocket.emit("room:start-game", {});
-    const [roleHost, roleP2] = await Promise.all([roleHostP, roleP2P]);
-
-    // Doppelganger might be in center (random deal with 2 players + 3 center)
-    const doppelgangerPlayerId =
-      roleHost.role === "Doppelganger"
-        ? "pHost"
-        : roleP2.role === "Doppelganger"
-        ? "p2"
-        : null;
-
-    if (!doppelgangerPlayerId) {
-      // Doppelganger went to center — nothing to test for this run
-      return;
+  it("keeps everybody's role to themselves", async () => {
+    const { all } = await startNight();
+    for (const p of all) {
+      const { selectedRoles: _, ...rest } = p.room!;
+      for (const role of DECK) expect(JSON.stringify(rest)).not.toContain(role);
     }
+  });
 
-    const doppelgangerSocket = doppelgangerPlayerId === "pHost" ? hostSocket : p2Socket;
-    const otherId = doppelgangerPlayerId === "pHost" ? "p2" : "pHost";
+  it("tells you when a move isn't allowed, and carries on", async () => {
+    const { all } = await startNight();
+    const me = all[0]!;
+    me.socket.emit("game:night-action", { action: { players: [me.id, me.id, "x"] } });
+    const passive = turnFor(me.mine!.role!, me.mine!.teammates, { playerId: me.id, seats: all.map((p) => p.id), centerCount: 3 }).spec === null;
+    await until(() => (passive ? me.mine!.hasSubmitted : me.errors.length));
+    expect(me.room!.phase).toBe("night-action");
+  });
 
-    // Step 1: view a player
-    const viewedP = waitForEvent<{ role: string }>(doppelgangerSocket, "game:doppelganger-viewed");
-    doppelgangerSocket.emit("game:night-action", {
-      action: { type: "view-player", targetPlayerId: otherId },
-    });
-    const viewed = await viewedP;
-    expect(viewed.role).toBeDefined();
-  }, 10000);
+  it("ignores people who aren't the host", async () => {
+    const { all } = await table();
+    all[1]!.socket.emit("room:start-game");
+    await until(() => all[1]!.errors.length);
+    expect(all[1]!.room!.phase).toBe("lobby");
+  });
 });
 
-describe("game:reset returns to lobby", () => {
-  it("phase is lobby after reset", async () => {
-    const [aSocket, bSocket] = [newClient(), newClient()];
-    await Promise.all([connectAndWait(aSocket), connectAndWait(bSocket)]);
+describe("dropping out", () => {
+  it("gives you your role and report back when you return", async () => {
+    const { all, code } = await startNight();
+    const role = all[1]!.mine!.role;
+    all[1]!.socket.disconnect();
+    await until(() => all[0]!.room!.players[1]!.isConnected === false);
+    const back = await person("p2");
+    back.socket.emit("room:join", { playerId: "p2", name: "P2", roomCode: code });
+    await until(() => back.mine);
+    expect(back.mine!.role).toBe(role);
+    await until(() => all[0]!.room!.players[1]!.isConnected);
+  });
 
-    const { code } = await createRoom(aSocket, "hostR");
-    await joinRoom(bSocket, "pR2", "R2", code);
+  it("an old tab closing doesn't knock out the new one", async () => {
+    const { all, code } = await table();
+    const tab = await person("p2");
+    tab.socket.emit("room:join", { playerId: "p2", name: "P2", roomCode: code });
+    await until(() => tab.room);
+    all[1]!.socket.disconnect();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(all[0]!.room!.players[1]!.isConnected).toBe(true);
+  });
 
-    const setRolesP = waitForEvent<unknown>(aSocket, "room:state");
-    aSocket.emit("room:set-roles", {
-      roles: ["Werewolf", "Villager", "Seer", "Tanner", "Robber"],
-    });
-    await setRolesP;
+  it("the night can go on without them", async () => {
+    const { all, host } = await startNight();
+    host.socket.emit("game:night-action", { action: { players: [], centers: [] } });
+    all[1]!.socket.emit("game:night-action", { action: { players: [], centers: [] } });
+    all[2]!.socket.disconnect();
+    await until(() => host.room!.nightStalled);
+    host.socket.emit("game:continue-night");
+    await until(() => host.room!.phase === "night-result");
+  });
 
-    const startP = waitForEvent<{ role: string }>(aSocket, "game:your-role");
-    aSocket.emit("room:start-game", {});
-    await startP;
+  it("leaving or being kicked takes you off the table", async () => {
+    const { all, host } = await table();
+    all[2]!.socket.emit("room:leave");
+    await until(() => host.room!.players.length === 2);
+    host.socket.emit("room:kick", { targetPlayerId: "p2" });
+    await until(() => all[1]!.kicked && host.room!.players.length === 1);
+    all[1]!.socket.emit("room:start-game");
+    await until(() => all[1]!.errors.length);
+  });
 
-    // Fast-forward to result: submit all no-actions
-    const nightRPs = [
-      waitForEvent<unknown>(aSocket, "game:night-result"),
-      waitForEvent<unknown>(bSocket, "game:night-result"),
-    ];
-    aSocket.emit("game:night-action", { action: { type: "no-action" } });
-    bSocket.emit("game:night-action", { action: { type: "no-action" } });
-    await Promise.all(nightRPs);
+  it("the host leaving passes the job on", async () => {
+    const { all, host } = await table();
+    host.socket.emit("room:leave");
+    await until(() => all[1]!.room!.hostId === "p2");
+  });
 
-    aSocket.emit("game:start-day", {});
-    await waitForEvent<RoomState>(aSocket, "room:state");
-    aSocket.emit("game:end-discussion", {});
-    await waitForEvent<RoomState>(aSocket, "room:state");
-
-    const resultP = waitForEvent<RoomState>(aSocket, "room:state");
-    aSocket.emit("game:vote", { targetId: "pR2" });
-    bSocket.emit("game:vote", { targetId: "pR2" });
-    await resultP;
-
-    // Reset
-    const lobbyStateP = waitForEvent<RoomState>(aSocket, "room:state");
-    aSocket.emit("game:reset", {});
-    const lobbyState = await lobbyStateP;
-    expect(lobbyState.phase).toBe("lobby");
-  }, 15000);
-});
-
-describe("vote does not resolve until all players vote", () => {
-  it("stays in vote phase after N-1 votes", async () => {
-    const [aSocket, bSocket, cSocket] = [newClient(), newClient(), newClient()];
-    await Promise.all([
-      connectAndWait(aSocket),
-      connectAndWait(bSocket),
-      connectAndWait(cSocket),
-    ]);
-
-    const { code } = await createRoom(aSocket, "hostV");
-    await joinRoom(bSocket, "pV2", "V2", code);
-    await joinRoom(cSocket, "pV3", "V3", code);
-
-    aSocket.emit("room:set-roles", {
-      roles: ["Seer", "Werewolf", "Villager", "Tanner", "Robber", "Drunk"],
-    });
-    aSocket.emit("room:start-game", {});
-
-    await Promise.all([
-      waitForEvent<unknown>(aSocket, "game:your-role"),
-      waitForEvent<unknown>(bSocket, "game:your-role"),
-      waitForEvent<unknown>(cSocket, "game:your-role"),
-    ]);
-
-    const nightRPs = [
-      waitForEvent<unknown>(aSocket, "game:night-result"),
-      waitForEvent<unknown>(bSocket, "game:night-result"),
-      waitForEvent<unknown>(cSocket, "game:night-result"),
-    ];
-    aSocket.emit("game:night-action", { action: { type: "no-action" } });
-    bSocket.emit("game:night-action", { action: { type: "no-action" } });
-    cSocket.emit("game:night-action", { action: { type: "no-action" } });
-    await Promise.all(nightRPs);
-
-    aSocket.emit("game:start-day", {});
-    await waitForEvent<RoomState>(aSocket, "room:state");
-    aSocket.emit("game:end-discussion", {});
-    const voteState = await waitForEvent<RoomState>(aSocket, "room:state");
-    expect(voteState.phase).toBe("vote");
-
-    // Only 2 of 3 vote — must not transition to result yet
-    aSocket.emit("game:vote", { targetId: "pV2" });
-    bSocket.emit("game:vote", { targetId: "pV2" });
-
-    // Poll state a few times; should still be "vote"
-    await new Promise((r) => setTimeout(r, 200));
-    let latestPhase = "vote";
-    aSocket.once("room:state", (s: RoomState) => { latestPhase = s.phase; });
-    await new Promise((r) => setTimeout(r, 200));
-    expect(latestPhase).toBe("vote");
-
-    // Now final vote
-    const resultP = waitForEvent<RoomState>(aSocket, "room:state");
-    cSocket.emit("game:vote", { targetId: "pV2" });
-    const resultState = await resultP;
-    expect(resultState.phase).toBe("result");
-  }, 20000);
+  it("a wrong code gets an answer", async () => {
+    const p = await person("x");
+    p.socket.emit("room:join", { playerId: "x", name: "X", roomCode: "ZZZZZ" });
+    await until(() => p.errors.length);
+  });
 });

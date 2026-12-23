@@ -1,13 +1,11 @@
 # ONUS Werewolf
 
-One Night Ultimate Simultaneous Werewolf — a real-time browser game. Players join a lobby, submit night actions simultaneously, then discuss and vote to eliminate a player. Built with Next.js 15, Socket.io 4, TypeScript, and Tailwind CSS. No database; all state lives in memory for the lifetime of the server process.
+One Night Ultimate Simultaneous Werewolf — a real-time browser game. Everybody does their night action at the same time without seeing what happened. The server then plays the actions out one after another in the official wake order, and in the morning each player sees their own results. 44 roles from the base game, Daybreak, Alien and the bonus packs, for 3 to 12 players. Built with Next.js 15, Socket.io 4, TypeScript, and Tailwind CSS. No database; all state lives in memory for the lifetime of the server process.
 
 ## Requirements
 
 - Node.js 22+
 - npm 10+
-
-For deployment: AWS CLI, Terraform CLI, an SSH key pair.
 
 ---
 
@@ -67,7 +65,7 @@ DEBUG=socket.io* npm run dev
 
 **Inspect server state at runtime** — the health endpoint reports active room count. For deeper inspection, add a temporary `console.log` in `src/server/store/gameStore.ts` or `src/server/socket.ts` and restart the dev server.
 
-**Client-side** — open browser DevTools. The `useSocket` hook logs connection errors to the console. Socket.io messages are visible in the Network tab under the WebSocket connection (`ws://localhost:3000/socket.io/...`).
+**Client-side** — open browser DevTools. Socket.io messages are visible in the Network tab under the WebSocket connection (`ws://localhost:3000/socket.io/...`).
 
 **VS Code launch config** — create `.vscode/launch.json`:
 
@@ -107,10 +105,12 @@ npm run test:watch
 Vitest in watch mode — reruns affected tests on file save.
 
 **What's covered:**
-- `tests/unit/resolver.test.ts` — all 23 role action handlers (32 tests)
-- `tests/unit/winConditions.test.ts` — vote tallying, elimination, all win/loss scenarios (15 tests)
-- `tests/unit/gameStore.test.ts` — room lifecycle, card dealing, serialization (20 tests)
-- `tests/integration/socket.test.ts` — full game flows over real sockets: lobby → night → day → vote → result, kick, Doppelganger two-step, reset, vote gating (8 tests)
+- `tests/unit/roles.test.ts`: the role list, and which decks are allowed
+- `tests/unit/resolver.test.ts`: what every role does at night, and in what order
+- `tests/unit/winConditions.test.ts`: vote counting and who wins
+- `tests/unit/gameStore.test.ts`: rooms, dealing, phases, and what each player is allowed to know
+- `tests/unit/fuzz.test.ts`: thousands of random games, checking that no card is ever lost or doubled
+- `tests/integration/socket.test.ts`: full games over real sockets, with reconnects and kicks
 
 ### E2E tests (Playwright)
 
@@ -125,9 +125,10 @@ npx playwright install --with-deps chromium
 ```
 
 **What's covered:**
-- `tests/e2e/homepage.spec.ts` — name input, start/join/rejoin navigation
-- `tests/e2e/lobby.spec.ts` — player list, kick, role selector, start game gating
-- `tests/e2e/full-game.spec.ts` — complete 3-player game from lobby to result screen
+- `tests/e2e/lobby.spec.ts`: joining, picking cards, kicking, coming back after closing the page
+- `tests/e2e/full-game.spec.ts`: a complete 4-player game, from the lobby to the next game
+
+To try a game by yourself, run `npm run dev` and open [http://localhost:3000/dev](http://localhost:3000/dev). It shows three players side by side.
 
 ### Run everything
 
@@ -141,7 +142,19 @@ Runs Vitest then Playwright in sequence. This is what CI runs.
 
 ## Deploy
 
-The app runs on a single EC2 t2.micro instance (AWS Free Tier) behind Nginx. PM2 keeps the process alive. **Single instance is required** — all game state is in-memory, so multiple instances would not share rooms.
+The app runs on Render's free plan, and every push to `main` redeploys it.
+
+- Build: `npm ci --include=dev && npm run build`
+- Start: `npm start`
+- Health check: `/api/health`
+
+It falls asleep after 15 quiet minutes and takes up to a minute to wake. A restart or redeploy ends any game in progress, because rooms only live in memory. Don't run more than one instance, or they won't share rooms.
+
+## Deploy to AWS (old way, switched off)
+
+The GitHub workflow is disabled, so pushing does not deploy to AWS.
+
+The app ran on a single EC2 t2.micro instance (AWS Free Tier) behind Nginx. PM2 keeps the process alive. **Single instance is required** — all game state is in-memory, so multiple instances would not share rooms.
 
 ### First-time setup
 
@@ -227,27 +240,38 @@ ssh -i ~/.ssh/onuswerewolf ec2-user@<EC2_IP>
 server.ts                    # Entry point: Next.js + Socket.io on one port
 src/
   pages/
-    index.tsx                # Homepage: name input, start/join/rejoin
-    lobby/[code].tsx         # All game phases in a single route
+    index.tsx                # Homepage: name, new game, join
+    lobby/[code].tsx         # The game itself; picks a screen for each phase
+    dev.tsx                  # Three players on one page (development only)
   server/
-    socket.ts                # All Socket.io event handlers
+    socket.ts                # Socket.io events and countdowns
     store/
       types.ts               # Shared TypeScript types
-      gameStore.ts           # In-memory Map<string, GameRoom> + mutations
+      gameStore.ts           # Rooms in memory, and every change to them
     game/
-      roles.ts               # 23 role definitions
-      resolver.ts            # Night action resolution engine (pure function)
-      winConditions.ts       # Vote tallying + win/loss evaluation
+      roles.ts               # The 44 roles, artifacts and deck rules
+      actions.ts             # What each role may pick (used by server and browser)
+      resolver.ts            # Plays out the night in wake order
+      winConditions.ts       # Vote counting and who wins
   components/
-    lobby/                   # PlayerList, RoleSelector
-    game/                    # NightPhase, NightResult, DayPhase, VotePhase, ResultPhase
-      actions/               # One component per role action
+    Table.tsx, Card.tsx      # The table, and cards that slide and flip
+    Sky.tsx                  # The background, which follows the game
+    lobby/                   # Players and deck picker
+    game/                    # One screen per phase
   hooks/
-    useSession.ts            # localStorage UUID with daily expiry
-    useSocket.ts             # Socket.io client state management
+    useSession.ts            # Name and player id, kept in localStorage
+    useGame.tsx              # Connection and game state
+  lib/                       # Seat positions and small helpers
+public/icons.svg             # Role pictures
 tests/
   unit/                      # Pure logic tests (no sockets)
   integration/               # Full socket.io flows (no browser)
   e2e/                       # Playwright browser tests
 infra/                       # Terraform: EC2, security group, Elastic IP
 ```
+
+---
+
+## Credits
+
+Role pictures are from [game-icons.net](https://game-icons.net), under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Fonts are Grenze Gotisch and Alegreya Sans, under the SIL Open Font License.

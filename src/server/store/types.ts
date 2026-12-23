@@ -67,38 +67,78 @@ export type GamePhase =
   | "vote"
   | "result";
 
-export type TeamType = "village" | "werewolf" | "tanner" | "none" | "alien" | "blob" | "independent";
+export type TeamType = "village" | "werewolf" | "tanner" | "alien" | "blob" | "independent";
 
-export type NightAction =
-  | { type: "view-player"; targetPlayerId: string }
-  | { type: "view-center"; centerIndex: 0 | 1 | 2 }
-  | { type: "view-two-center"; indices: [0 | 1 | 2, 0 | 1 | 2] }
-  | { type: "swap-players"; playerA: string; playerB: string }
-  | { type: "rob"; targetPlayerId: string }
-  | { type: "drunk"; centerIndex: 0 | 1 | 2 }
-  | { type: "witch"; centerIndex: 0 | 1 | 2; giveToPlayerId: string }
-  | { type: "pi"; targetPlayerIds: [string] | [string, string] }
-  | { type: "village-idiot"; direction: "left" | "right" | "skip" }
-  | { type: "sentinel"; targetPlayerId: string | null }
-  | { type: "revealer"; targetPlayerId: string }
-  | { type: "curator"; targetPlayerId: string; artifact: ArtifactType }
-  | { type: "alpha-wolf"; targetPlayerId: string }
-  | { type: "exposer"; centerIndices: (0 | 1 | 2)[] }
-  | { type: "body-snatcher"; targetPlayerId: string }
-  | { type: "the-thing"; direction: "left" | "right" | "skip" }
-  | { type: "no-action" };
+/** A place on the table: in front of a player, or one of the center cards. */
+export type Slot = `p:${string}` | `c:${number}`;
 
-export type ActionResult =
-  | { type: "view"; viewedCards: { label: string; role: RoleType }[] }
-  | {
-      type: "swap";
-      yourNewRole: RoleType | null;
-      detail: string;
-    }
-  | { type: "no-action"; reason: string }
-  | { type: "artifact"; recipient: string; artifact: ArtifactType }
-  | { type: "shielded"; targetName: string }
-  | { type: "reveal"; targetName: string; role: RoleType; flippedBack: boolean };
+/** A physical card. It keeps its identity as it moves around the table. */
+export interface Card {
+  id: number;
+  role: RoleType;
+  /** What the card counts as, when that differs from its face (Doppelganger, P.I., snatched cards). */
+  as?: RoleType;
+}
+
+/** What a player picked. The player's role decides what the picks mean. All empty = skipped. */
+export interface NightAction {
+  players: string[];
+  centers: number[];
+  direction?: "left" | "right";
+}
+
+export interface CardMove {
+  from: Slot;
+  to: Slot;
+}
+
+export interface SeenCard {
+  slot: Slot;
+  role: RoleType;
+}
+
+/** One line of a player's private morning report. */
+export interface ReportEntry {
+  title: string;
+  detail?: string;
+  tone: "look" | "move" | "info" | "blocked" | "alert";
+  /** Cards this player saw, at the position they were in at that moment. */
+  cards: SeenCard[];
+  /** Players this entry is about. */
+  people: string[];
+  moves: CardMove[];
+}
+
+/** One step of the full night, shown to everybody once the game is over. */
+export interface NightEvent {
+  actorId: string;
+  role: RoleType;
+  isCopy: boolean;
+  text: string;
+  looked: Slot[];
+  moves: CardMove[];
+  blocked: boolean;
+}
+
+export interface PlayerOutcome {
+  playerId: string;
+  role: RoleType;
+  team: TeamType;
+  won: boolean;
+  reason: string;
+}
+
+export interface GameResult {
+  headline: string;
+  detail: string;
+  winningTeams: TeamType[];
+  outcomes: PlayerOutcome[];
+}
+
+export interface Elimination {
+  playerId: string;
+  cause: "vote" | "hunter";
+}
 
 export interface SerializablePlayer {
   id: string;
@@ -107,42 +147,59 @@ export interface SerializablePlayer {
   isHost: boolean;
 }
 
-export interface VoteResult {
-  playerId: string;
-  name: string;
-  voteCount: number;
-  voters: string[];
+export interface ResultState extends GameResult {
+  eliminated: Elimination[];
+  votes: { voterId: string; targetId: string | null }[];
+  dealtPlayers: { playerId: string; card: Card }[];
+  dealtCenter: Card[];
+  finalPlayers: { playerId: string; card: Card }[];
+  finalCenter: Card[];
+  artifacts: { playerId: string; artifact: ArtifactType }[];
+  nightLog: NightEvent[];
 }
 
-export interface WinnerResult {
-  team: TeamType;
-  playerIds: string[];
-  message: string;
-}
-
+/** Everything that is public. Sent to the whole room. */
 export interface SerializableGameRoom {
   code: string;
   hostId: string;
   phase: GamePhase;
+  /** In seating order: the next player in the list sits to your left. */
   players: SerializablePlayer[];
   selectedRoles: RoleType[];
-  nightSubmittedCount: number;
-  nightTotalCount: number;
-  discussionEndTime: number | null;
+  centerCount: number;
+  /**
+   * True when the night is only waiting on players who have dropped out.
+   * Nothing else about who is done gets out: a slow player is probably the Doppelganger.
+   */
+  nightStalled: boolean;
   discussionMinutes: number;
-  votesSubmittedCount: number;
+  /** Server clock, so countdowns are right even if a phone's clock is not. */
+  now: number;
+  discussionEndTime: number | null;
   voteEndTime: number | null;
-  revealedPlayerIds: string[];
-  revealedCenterIndices: number[];
-  shieldedPlayerId?: string | null;
-  // Only populated in result phase
-  voteResults?: VoteResult[];
-  eliminatedPlayerIds?: string[];
-  winners?: WinnerResult[];
-  finalCards?: { playerId: string; role: RoleType; originalRole: RoleType }[];
-  centerFinalCards?: [RoleType, RoleType, RoleType];
-  movedPlayerIds?: string[];
-  assignedArtifacts?: { playerId: string; artifact: ArtifactType }[];
+  votesSubmittedCount: number;
+  // From the day phase onwards
+  shieldedPlayerIds: string[];
+  artifactPlayerIds: string[];
+  revealedPlayers: { playerId: string; role: RoleType }[];
+  revealedCenter: { index: number; role: RoleType }[];
+  // Result phase only
+  result: ResultState | null;
+}
+
+/** What only one player may know. Sent to that player alone. */
+export interface PrivateState {
+  role: RoleType | null;
+  /** Doppelganger only: who was copied, and what they were. */
+  copied: { playerId: string; role: RoleType } | null;
+  /** The other werewolves or aliens, as dealt. Null for roles that aren't told. */
+  teammates: string[] | null;
+  hasSubmitted: boolean;
+  /** Null until everybody has acted. */
+  report: ReportEntry[] | null;
+  /** Null until the day starts. */
+  artifact: ArtifactType | null;
+  hasVoted: boolean;
 }
 
 export interface Player {
@@ -158,47 +215,33 @@ export interface GameRoom {
   players: Map<string, Player>;
   selectedRoles: RoleType[];
   phase: GamePhase;
-
-  // Card state (mutated during night resolution)
-  originalCards: Map<string, RoleType>;
-  playerCards: Map<string, RoleType>;
-  centerCards: [RoleType, RoleType, RoleType];
-  alphaCenterCard: RoleType | null;
-
-  // Night phase
-  shieldedPlayerId: string | null;
-  nightActions: Map<string, NightAction>;
-  nightResults: Map<string, ActionResult>;
-
-  // Doppelganger two-step state
-  doppelgangerState: {
-    viewedRole: RoleType;
-    viewedPlayerId: string;
-  } | null;
-  doppelgangerSubActionNeeded: boolean;
-
-  // Witch two-step state
-  witchPeekedCard: { playerId: string; centerIndex: 0 | 1 | 2 } | null;
-
-  // Revealer / Exposer
-  revealedPlayerIds: Set<string>;
-  revealedCenterIndices: Set<number>;
-
-  // Day phase
-  discussionEndTime: number | null;
   discussionMinutes: number;
 
-  // Curator artifacts
-  assignedArtifacts: Map<string, ArtifactType>;
+  // Cards. `dealt*` never change; the others move during night resolution.
+  dealtCards: Map<string, Card>;
+  dealtCenter: Card[];
+  playerCards: Map<string, Card>;
+  /** Three cards, plus the extra Werewolf at index 3 when the Alpha Wolf is in the game. */
+  centerCards: Card[];
 
-  // Vote phase
-  votes: Map<string, string | null>;
+  // Night
+  nightActions: Map<string, NightAction>;
+  copied: { copierId: string; playerId: string; role: RoleType } | null;
+  reports: Map<string, ReportEntry[]>;
+  nightLog: NightEvent[];
+  shieldedPlayerIds: Set<string>;
+  revealedPlayerIds: Set<string>;
+  revealedCenterIndices: Set<number>;
+  artifacts: Map<string, ArtifactType>;
+
+  // Day / vote
+  discussionEndTime: number | null;
   voteEndTime: number | null;
+  votes: Map<string, string | null>;
 
   // Result
-  eliminatedPlayerIds: string[];
-  winners: WinnerResult[];
-  movedPlayerIds: string[];
+  eliminated: Elimination[];
+  result: GameResult | null;
 
   createdAt: number;
 }

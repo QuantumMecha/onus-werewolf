@@ -1,310 +1,67 @@
-import { useEffect, useCallback } from "react";
-import { useRouter } from "next/router";
-import Head from "next/head";
 import type { NextPage } from "next";
-import type { NightAction } from "~/server/store/types";
+import Link from "next/link";
+import { useRouter } from "next/router";
+import { useEffect } from "react";
+import type { GamePhase } from "~/server/store/types";
+import { useGame } from "~/hooks/useGame";
+import { Day, Vote } from "~/components/game/Day";
+import { Morning } from "~/components/game/Morning";
+import { Night } from "~/components/game/Night";
+import { PhaseBanner } from "~/components/game/PhaseBanner";
+import { Result } from "~/components/game/Result";
+import { Lobby } from "~/components/lobby/Lobby";
 
-import { useSession } from "~/hooks/useSession";
-import { useSocket } from "~/hooks/useSocket";
+const SCREENS: Record<GamePhase, React.ComponentType> = {
+  lobby: Lobby,
+  "night-action": Night,
+  "night-result": Morning,
+  day: Day,
+  vote: Vote,
+  result: Result,
+};
 
-import PlayerList from "~/components/lobby/PlayerList";
-import RoleSelector from "~/components/lobby/RoleSelector";
-import NightPhase from "~/components/game/NightPhase";
-import NightResult from "~/components/game/NightResult";
-import DayPhase from "~/components/game/DayPhase";
-import VotePhase from "~/components/game/VotePhase";
-import ResultPhase from "~/components/game/ResultPhase";
-import RolesModal from "~/components/game/RolesModal";
-
-const LobbyPage: NextPage = () => {
+const GamePage: NextPage = () => {
   const router = useRouter();
-  const { code } = router.query;
-  const roomCode = typeof code === "string" ? code.toUpperCase() : null;
+  const { session, connected, room, mine, joinError, join } = useGame();
+  const code = typeof router.query.code === "string" ? router.query.code.toUpperCase() : null;
+  const seated = room?.code === code;
 
-  const { playerId, playerName, setLastLobbyCode } = useSession();
-
-  const {
-    roomState,
-    nightResult,
-    myRole,
-    doppelgangerViewedRole,
-    witchCenterCard,
-    submissionsCount,
-
-    error,
-    wasKicked,
-    emit,
-  } = useSocket(playerId ?? null);
-
-  // Join room once we have playerId + code
+  // Opened by link, or reloaded: take a seat. New here? Then ask for a name first
   useEffect(() => {
-    if (!playerId || !roomCode || !playerName) return;
-    emit("room:join", { playerId, name: playerName, roomCode });
-  }, [playerId, roomCode, playerName, emit]);
+    if (!code || !connected || !session.playerId || seated || joinError) return;
+    if (session.name) join(code, session.name);
+    else void router.replace(`/?code=${code}`);
+  }, [code, connected, session.playerId, seated, joinError]);
 
-  // Persist lobby code for rejoin
-  useEffect(() => {
-    if (roomCode) setLastLobbyCode(roomCode);
-  }, [roomCode, setLastLobbyCode]);
-
-  const isHost = roomState?.hostId === playerId;
-
-  const handleKick = useCallback(
-    (targetId: string) => emit("room:kick", { targetPlayerId: targetId }),
-    [emit]
-  );
-  const handleSetRoles = useCallback(
-    (roles: string[]) => emit("room:set-roles", { roles }),
-    [emit]
-  );
-  const handleSetTimer = useCallback(
-    (minutes: number) => emit("game:set-timer", { minutes }),
-    [emit]
-  );
-  const handleStartGame = useCallback(() => emit("room:start-game", {}), [emit]);
-  const handleNightAction = useCallback(
-    (action: NightAction) => emit("game:night-action", { action }),
-    [emit]
-  );
-  const handleDoppelgangerSubAction = useCallback(
-    (action: NightAction) => emit("game:doppelganger-sub-action", { action }),
-    [emit]
-  );
-  const handleWitchPeek = useCallback(
-    (centerIndex: 0 | 1 | 2) => emit("game:night-action", { action: { type: "view-center", centerIndex } }),
-    [emit]
-  );
-  const handleStartDay = useCallback(() => emit("game:start-day", {}), [emit]);
-  const handleEndDiscussion = useCallback(() => emit("game:end-discussion", {}), [emit]);
-  const handleVote = useCallback(
-    (targetId: string | null) => emit("game:vote", { targetId }),
-    [emit]
-  );
-  const handlePlayAgain = useCallback(() => emit("game:reset", {}), [emit]);
-
-  // --- Kick screen ---
-  if (wasKicked) {
+  if (!room || !mine || !seated) {
     return (
-      <div className="min-h-screen bg-gray-900 flex flex-col items-center justify-center px-4 text-center">
-        <div className="text-5xl mb-4">🚪</div>
-        <h2 className="text-2xl font-bold text-white mb-2">You were kicked</h2>
-        <p className="text-gray-400 mb-8">The host removed you from this game.</p>
-        <button
-          onClick={() => router.push("/")}
-          className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-3 px-8 rounded-xl"
-        >
-          Back to Home
-        </button>
-      </div>
+      <main className="on-sky grid min-h-dvh place-items-center p-6 text-center">
+        {joinError ? (
+          <div className="panel max-w-sm p-8">
+            <h1 className="font-title text-4xl font-bold">{joinError}</h1>
+            <Link href="/" className="mt-5 inline-block rounded-xl bg-lamp px-6 py-3 text-lg font-bold text-ink-950">
+              Back to the start
+            </Link>
+          </div>
+        ) : (
+          <p className="font-title text-3xl">Finding your seat…</p>
+        )}
+      </main>
     );
   }
 
-  // --- Error screen ---
-  if (error) {
-    return (
-      <div className="min-h-screen bg-gray-900 flex flex-col items-center justify-center px-4 text-center">
-        <div className="text-5xl mb-4">⚠️</div>
-        <h2 className="text-2xl font-bold text-white mb-2">Error</h2>
-        <p className="text-gray-400 mb-8">{error}</p>
-        <button
-          onClick={() => router.push("/")}
-          className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-3 px-8 rounded-xl"
-        >
-          Back to Home
-        </button>
-      </div>
-    );
-  }
-
-  // --- Missing name: redirect home ---
-  if (!playerName && !roomState) {
-    return (
-      <div className="min-h-screen bg-gray-900 flex flex-col items-center justify-center px-4 text-center">
-        <div className="text-5xl mb-4">🔄</div>
-        <p className="text-indigo-300 mb-6">Loading session...</p>
-        <button
-          onClick={() => router.push(`/?code=${roomCode ?? ""}`)}
-          className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-3 px-8 rounded-xl"
-        >
-          Enter Your Name
-        </button>
-      </div>
-    );
-  }
-
-  // --- Connecting screen ---
-  if (!roomState) {
-    return (
-      <div className="min-h-screen bg-indigo-950 flex items-center justify-center">
-        <div className="text-center">
-          <div className="text-4xl mb-4">🌙</div>
-          <p className="text-indigo-300">Connecting...</p>
-        </div>
-      </div>
-    );
-  }
-
-  const phase = roomState.phase;
-
-  const showRolesButton = phase !== "vote" && roomState.selectedRoles.length > 0;
-
+  const Screen = SCREENS[room.phase];
   return (
     <>
-      <Head>
-        <title>ONUS Werewolf — {roomCode}</title>
-      </Head>
-
-      {/* ── Floating Roles button (all phases except vote) ── */}
-      {showRolesButton && (
-        <div className="fixed top-4 right-4 z-40">
-          <RolesModal selectedRoles={roomState.selectedRoles} />
-        </div>
-      )}
-
-      {/* ── LOBBY ── */}
-      {phase === "lobby" && (
-        <div className="min-h-screen bg-gray-900 px-4 py-6">
-          <div className="w-full max-w-sm mx-auto space-y-6">
-            {/* Header */}
-            <div className="text-center">
-              <p className="text-gray-500 text-xs uppercase tracking-wider mb-1">Room Code</p>
-              <h1 className="text-4xl font-bold text-white tracking-widest">{roomCode}</h1>
-              <p className="text-gray-500 text-xs mt-1">Share this code to invite players</p>
-            </div>
-
-            {/* Share link */}
-            <button
-              onClick={() => {
-                const url = `${window.location.origin}/?code=${roomCode}`;
-                void navigator.clipboard.writeText(url);
-              }}
-              className="w-full border border-gray-700 bg-gray-800 text-gray-400 text-sm py-3 rounded-xl hover:bg-gray-750 active:scale-95 transition-all"
-            >
-              📋 Copy invite link
-            </button>
-
-            {/* Players */}
-            <div>
-              <p className="text-gray-400 text-xs uppercase tracking-wider mb-2">
-                Players ({roomState.players.length})
-              </p>
-              <PlayerList
-                players={roomState.players}
-                myPlayerId={playerId ?? ""}
-                isHost={isHost}
-                onKick={handleKick}
-              />
-            </div>
-
-            {/* Role Selector */}
-            <RoleSelector
-              selectedRoles={roomState.selectedRoles}
-              playerCount={roomState.players.length}
-              isHost={isHost}
-              discussionMinutes={roomState.discussionMinutes ?? 5}
-              onSetRoles={handleSetRoles}
-              onSetTimer={handleSetTimer}
-            />
-
-            {/* Start Game */}
-            {isHost && (() => {
-              const sel = roomState.selectedRoles;
-              const required = roomState.players.length + 3;
-              const masonCount = sel.filter((r) => r === "Mason").length;
-              const hasWerewolf = sel.some((r) =>
-                ["Werewolf", "AlphaWolf", "MysticWolf", "DreamWolf"].includes(r)
-              );
-              const groobCount = sel.filter((r) => r === "Groob").length;
-              const zerbCount = sel.filter((r) => r === "Zerb").length;
-              const syntheticAlienCount = sel.filter((r) => r === "SyntheticAlien").length;
-              const alienCount = sel.filter((r) => r === "Alien").length;
-              const canStart =
-                sel.length === required &&
-                hasWerewolf &&
-                masonCount !== 1 &&
-                groobCount === zerbCount &&
-                (syntheticAlienCount === 0 || alienCount > 0);
-              return (
-                <button
-                  onClick={handleStartGame}
-                  disabled={!canStart}
-                  className="w-full bg-green-600 hover:bg-green-500 active:scale-95 transition-all text-white font-bold py-4 rounded-xl text-lg disabled:opacity-40"
-                >
-                  Start Game
-                </button>
-              );
-            })()}
-            {!isHost && (
-              <p className="text-center text-gray-500 text-sm">
-                Waiting for host to start the game...
-              </p>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ── NIGHT ACTION ── */}
-      {phase === "night-action" && (
-        <NightPhase
-          roomState={roomState}
-          myPlayerId={playerId ?? ""}
-          myRole={myRole}
-          submissionsCount={submissionsCount}
-          doppelgangerViewedRole={doppelgangerViewedRole}
-          witchCenterCard={witchCenterCard}
-          onNightAction={handleNightAction}
-          onDoppelgangerSubAction={handleDoppelgangerSubAction}
-          onWitchPeek={handleWitchPeek}
-        />
-      )}
-
-      {/* ── NIGHT RESULT ── */}
-      {phase === "night-result" && nightResult && (
-        <NightResult
-          result={nightResult}
-          isHost={isHost}
-          players={roomState.players}
-          myPlayerId={playerId ?? ""}
-          onContinue={handleStartDay}
-        />
-      )}
-      {phase === "night-result" && !nightResult && (
-        <div className="min-h-screen bg-indigo-950 flex items-center justify-center">
-          <p className="text-indigo-300">Waiting for night results...</p>
-        </div>
-      )}
-
-      {/* ── DAY ── */}
-      {phase === "day" && (
-        <DayPhase
-          roomState={roomState}
-          myPlayerId={playerId ?? ""}
-          isHost={isHost}
-          myRole={myRole}
-          onEndDiscussion={handleEndDiscussion}
-        />
-      )}
-
-      {/* ── VOTE ── */}
-      {phase === "vote" && (
-        <VotePhase
-          roomState={roomState}
-          myPlayerId={playerId ?? ""}
-          onVote={handleVote}
-        />
-      )}
-
-      {/* ── RESULT ── */}
-      {phase === "result" && (
-        <ResultPhase
-          roomState={roomState}
-          myPlayerId={playerId ?? ""}
-          isHost={isHost}
-          onPlayAgain={handlePlayAgain}
-        />
+      <Screen />
+      <PhaseBanner phase={room.phase} />
+      {!connected && (
+        <p className="fixed inset-x-0 top-0 z-50 bg-blood py-1.5 text-center font-bold text-white">
+          Lost the connection. Trying again…
+        </p>
       )}
     </>
   );
 };
 
-export default LobbyPage;
+export default GamePage;

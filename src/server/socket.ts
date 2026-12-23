@@ -1,363 +1,180 @@
 import type { Server as SocketIOServer, Socket } from "socket.io";
-import type { NightAction, RoleType, ArtifactType } from "./store/types";
+import type { GameRoom } from "./store/types";
 import {
+  cleanName,
+  continueNight,
   createRoom,
+  finishVote,
   getRoom,
-  addPlayer,
-  reconnectPlayer,
-  disconnectPlayer,
-  findRoomBySocketId,
+  handOverHost,
+  joinRoom,
   kickPlayer,
-  setSelectedRoles,
-  setDiscussionMinutes,
-  startGame,
-  submitNightAction,
-  submitDoppelgangerSubAction,
-  startDay,
-  endDiscussion,
-  submitVote,
+  leaveRoom,
+  privateState,
   resetGame,
   serializeRoom,
-  allSubmitted,
-  VOTE_TIMER_SECONDS,
+  setDiscussionMinutes,
+  setSelectedRoles,
+  startDay,
+  startGame,
+  startVote,
+  submitNightAction,
+  submitVote,
+  type Outcome,
 } from "./store/gameStore";
-import { resolveNightActions } from "./game/resolver";
-import { resolveEliminations, evaluateWinners } from "./game/winConditions";
-import { getRoleDefinition } from "./game/roles";
 
-function emitRoomState(io: SocketIOServer, roomCode: string): void {
-  const room = getRoom(roomCode);
-  if (!room) return;
-  io.to(roomCode).emit("room:state", serializeRoom(room));
+/** How long a host may be gone before somebody else gets the job. */
+export const HOST_GRACE_MS = 20_000;
+
+// One countdown per room, so a timer from an old game can never end a new one
+const countdowns = new Map<string, NodeJS.Timeout>();
+
+function stopCountdown(code: string) {
+  clearTimeout(countdowns.get(code));
+  countdowns.delete(code);
 }
 
-function emitSubmissionsCount(io: SocketIOServer, roomCode: string): void {
-  const room = getRoom(roomCode);
-  if (!room) return;
-  io.to(roomCode).emit("game:submissions-count", {
-    submitted: room.nightActions.size,
-    total: room.players.size,
-  });
+/**
+ * Sends everybody the public state together with their own secrets. One message,
+ * so nobody ever draws a new phase with the secrets of the old one.
+ */
+function sync(io: SocketIOServer, room: GameRoom): void {
+  const state = serializeRoom(room);
+  for (const player of room.players.values()) {
+    if (player.isConnected) {
+      io.to(player.socketId).emit("room:state", state, privateState(room, player.id));
+    }
+  }
+}
+
+/** Starts the right countdown for the phase the room is in, or stops it. */
+function updateCountdown(io: SocketIOServer, room: GameRoom): void {
+  stopCountdown(room.code);
+  const end = room.phase === "day" ? room.discussionEndTime : room.voteEndTime;
+  if (!end || (room.phase !== "day" && room.phase !== "vote")) return;
+  countdowns.set(
+    room.code,
+    setTimeout(() => {
+      if (room.phase === "day") startVote(room);
+      else finishVote(room);
+      updateCountdown(io, room);
+      sync(io, room);
+    }, Math.max(0, end - Date.now()))
+  );
+}
+
+/** If the host is still missing after a while, somebody who is here takes over. */
+function checkHostLater(io: SocketIOServer, room: GameRoom): void {
+  setTimeout(() => {
+    if (getRoom(room.code) === room && handOverHost(room)) sync(io, room);
+  }, HOST_GRACE_MS).unref();
 }
 
 export function registerSocketHandlers(io: SocketIOServer): void {
   io.on("connection", (socket: Socket) => {
+    const error = (message: string) => socket.emit("room:error", { message });
 
-    // ── room:create ──────────────────────────────────────────────────────────
-    socket.on(
-      "room:create",
-      (data: { playerId: string; name: string }) => {
-        const room = createRoom(data.playerId, data.name.trim(), socket.id);
-        socket.join(room.code);
-        socket.emit("room:created", { code: room.code });
-        emitRoomState(io, room.code);
-      }
-    );
+    /** The room and player this socket speaks for, as long as it's still the current one. */
+    const seat = (): { room: GameRoom; playerId: string } | null => {
+      const { code, playerId } = socket.data as { code?: string; playerId?: string };
+      const room = code ? getRoom(code) : undefined;
+      if (!room || !playerId || room.players.get(playerId)?.socketId !== socket.id) return null;
+      return { room, playerId };
+    };
 
-    // ── room:join ────────────────────────────────────────────────────────────
-    socket.on(
-      "room:join",
-      (data: { playerId: string; name: string; roomCode: string }) => {
-        const code = data.roomCode.toUpperCase();
-        const existingRoom = getRoom(code);
+    const sitDown = (room: GameRoom, playerId: string) => {
+      socket.data = { code: room.code, playerId };
+      void socket.join(room.code);
+    };
 
-        if (!existingRoom) {
-          socket.emit("room:error", { message: "Room not found" });
-          return;
-        }
-
-        // Reconnect path: player already in room
-        if (existingRoom.players.has(data.playerId)) {
-          const room = reconnectPlayer(code, data.playerId, socket.id);
-          if (!room) return;
-          socket.join(code);
-          socket.emit("room:joined", { code });
-          emitRoomState(io, code);
-
-          // Re-send private data if applicable
-          if (room.phase === "night-result") {
-            const result = room.nightResults.get(data.playerId);
-            if (result) socket.emit("game:night-result", { result });
-          }
-          if (room.phase === "night-action") {
-            const myRole = room.originalCards.get(data.playerId);
-            if (myRole) socket.emit("game:your-role", { role: myRole });
-          }
-          return;
-        }
-
-        const result = addPlayer(code, data.playerId, data.name, socket.id);
-        if ("error" in result) {
-          socket.emit("room:error", { message: result.error });
-          return;
-        }
-
-        socket.join(code);
-        socket.emit("room:joined", { code });
-        emitRoomState(io, code);
-      }
-    );
-
-    // ── room:kick ────────────────────────────────────────────────────────────
-    socket.on("room:kick", (data: { targetPlayerId: string }) => {
-      const found = findRoomBySocketId(socket.id);
+    const leave = () => {
+      const found = seat();
       if (!found) return;
-      const { room, playerId } = found;
+      leaveRoom(found.room, found.playerId);
+      void socket.leave(found.room.code);
+      socket.data = {};
+      sync(io, found.room);
+    };
 
-      // Capture socketId BEFORE kickPlayer removes the player from the room
-      const kickedPlayer = room.players.get(data.targetPlayerId);
+    /** An event that changes the game. Bad input gets a message, everything else gets synced. */
+    const on = (event: string, run: (room: GameRoom, playerId: string, data: Record<string, unknown>) => Outcome) => {
+      socket.on(event, (data?: Record<string, unknown>) => {
+        const found = seat();
+        if (!found) return error("You aren't in this game any more");
+        const before = found.room.phase;
+        const result = run(found.room, found.playerId, data ?? {});
+        if (!result.ok) return error(result.error);
+        if (found.room.phase !== before) updateCountdown(io, found.room);
+        sync(io, found.room);
+      });
+    };
 
-      const result = kickPlayer(room.code, playerId, data.targetPlayerId);
-      if ("error" in result) {
-        socket.emit("room:error", { message: result.error });
-        return;
-      }
+    // ── Coming and going ─────────────────────────────────────────────────────
 
-      if (kickedPlayer) {
-        io.to(kickedPlayer.socketId).emit("room:kicked");
-      }
-
-      emitRoomState(io, room.code);
+    socket.on("room:create", (data?: { playerId?: string; name?: string }) => {
+      if (typeof data?.playerId !== "string" || !data.playerId) return error("Try reloading the page");
+      if (!cleanName(data.name)) return error("Enter your name first");
+      leave();
+      const room = createRoom(data.playerId, data.name!, socket.id);
+      sitDown(room, data.playerId);
+      socket.emit("room:created", { code: room.code });
+      sync(io, room);
     });
 
-    // ── room:set-roles ───────────────────────────────────────────────────────
-    socket.on("room:set-roles", (data: { roles: RoleType[] }) => {
-      const found = findRoomBySocketId(socket.id);
-      if (!found) return;
-      const { room, playerId } = found;
+    socket.on("room:join", (data?: { playerId?: string; name?: string; roomCode?: string }) => {
+      if (typeof data?.playerId !== "string" || !data.playerId) return error("Try reloading the page");
+      if (typeof data.roomCode !== "string") return error("Enter a game code");
+      const code = data.roomCode.trim().toUpperCase();
 
-      const result = setSelectedRoles(room.code, playerId, data.roles);
-      if ("error" in result) {
-        socket.emit("room:error", { message: result.error });
+      const current = seat();
+      if (current && current.room.code !== code) leave();
+
+      const result = joinRoom(code, data.playerId, data.name ?? "", socket.id);
+      if (!result.ok) {
+        socket.emit("room:join-failed", { message: result.error });
         return;
       }
-
-      emitRoomState(io, room.code);
+      sitDown(result.room, data.playerId);
+      socket.emit("room:joined", { code });
+      sync(io, result.room);
+      if (!result.room.players.get(result.room.hostId)?.isConnected) checkHostLater(io, result.room);
     });
 
-    // ── game:set-timer ───────────────────────────────────────────────────────
-    socket.on("game:set-timer", (data: { minutes: number }) => {
-      const found = findRoomBySocketId(socket.id);
-      if (!found) return;
-      const { room, playerId } = found;
+    socket.on("room:leave", leave);
 
-      const result = setDiscussionMinutes(room.code, playerId, data.minutes);
-      if (!("error" in result)) emitRoomState(io, room.code);
-    });
-
-    // ── room:start-game ──────────────────────────────────────────────────────
-    socket.on("room:start-game", () => {
-      const found = findRoomBySocketId(socket.id);
-      if (!found) return;
-      const { room, playerId } = found;
-
-      const result = startGame(room.code, playerId);
-      if ("error" in result) {
-        socket.emit("room:error", { message: result.error });
-        return;
-      }
-
-      // Emit private role to each player
-      for (const [pid, player] of result.room.players) {
-        const role = result.room.originalCards.get(pid);
-        if (role) {
-          io.to(player.socketId).emit("game:your-role", { role });
-        }
-      }
-
-      emitRoomState(io, room.code);
-    });
-
-    // ── game:night-action ─────────────────────────────────────────────────────
-    socket.on("game:night-action", (data: { action: NightAction }) => {
-      const found = findRoomBySocketId(socket.id);
-      if (!found) return;
-      const { room, playerId } = found;
-
-      const result = submitNightAction(room.code, playerId, data.action);
-
-      if (result.status === "error") {
-        socket.emit("room:error", { message: result.error });
-        return;
-      }
-
-      if (result.status === "doppelganger-step1") {
-        socket.emit("game:doppelganger-viewed", { role: result.viewedRole });
-        if (!result.needsSubAction) {
-          emitSubmissionsCount(io, room.code);
-          checkAndResolve(io, room.code);
-        }
-        return;
-      }
-
-      if (result.status === "witch-peek") {
-        socket.emit("game:witch-center", { card: result.centerCard });
-        return;
-      }
-
-      emitSubmissionsCount(io, room.code);
-
-      if (result.status === "all-submitted") {
-        checkAndResolve(io, room.code);
-      }
-    });
-
-    // ── game:doppelganger-sub-action ─────────────────────────────────────────
-    socket.on("game:doppelganger-sub-action", (data: { action: NightAction }) => {
-      const found = findRoomBySocketId(socket.id);
-      if (!found) return;
-      const { room, playerId } = found;
-
-      const result = submitDoppelgangerSubAction(room.code, playerId, data.action);
-
-      if (result.status === "error") {
-        socket.emit("room:error", { message: result.error });
-        return;
-      }
-
-      emitSubmissionsCount(io, room.code);
-
-      if (result.status === "all-submitted") {
-        checkAndResolve(io, room.code);
-      }
-    });
-
-    // ── game:start-day ────────────────────────────────────────────────────────
-    socket.on("game:start-day", () => {
-      const found = findRoomBySocketId(socket.id);
-      if (!found) return;
-      const { room, playerId } = found;
-
-      const result = startDay(room.code, playerId);
-      if ("error" in result) {
-        socket.emit("room:error", { message: result.error });
-        return;
-      }
-
-      emitRoomState(io, room.code);
-
-      // Server-side discussion timer
-      const endTime = result.room.discussionEndTime!;
-      const remaining = endTime - Date.now();
-      if (remaining > 0) {
-        setTimeout(() => {
-          const r = getRoom(room.code);
-          if (r && r.phase === "day") {
-            endDiscussion(room.code);
-            emitRoomState(io, room.code);
-            scheduleVoteTimeout(io, room.code);
-          }
-        }, remaining);
-      }
-    });
-
-    // ── game:end-discussion ───────────────────────────────────────────────────
-    socket.on("game:end-discussion", () => {
-      const found = findRoomBySocketId(socket.id);
-      if (!found) return;
-      const { room, playerId } = found;
-
-      const r = getRoom(room.code);
-      if (!r || r.hostId !== playerId) return;
-
-      endDiscussion(room.code);
-      emitRoomState(io, room.code);
-      scheduleVoteTimeout(io, room.code);
-    });
-
-    // ── game:vote ─────────────────────────────────────────────────────────────
-    socket.on("game:vote", (data: { targetId: string | null }) => {
-      const found = findRoomBySocketId(socket.id);
-      if (!found) return;
-      const { room, playerId } = found;
-
-      const result = submitVote(room.code, playerId, data.targetId);
-
-      if (result.status === "error") {
-        socket.emit("room:error", { message: result.error });
-        return;
-      }
-
-      if (result.status === "all-voted") {
-        resolveVotesAndFinish(io, room.code);
-        return;
-      }
-
-      emitRoomState(io, room.code);
-    });
-
-    // ── game:reset ────────────────────────────────────────────────────────────
-    socket.on("game:reset", () => {
-      const found = findRoomBySocketId(socket.id);
-      if (!found) return;
-      const { room, playerId } = found;
-
-      const result = resetGame(room.code, playerId);
-      if ("error" in result) return;
-
-      emitRoomState(io, room.code);
-    });
-
-    // ── disconnect ────────────────────────────────────────────────────────────
     socket.on("disconnect", () => {
-      const found = findRoomBySocketId(socket.id);
+      const found = seat();
       if (!found) return;
       const { room, playerId } = found;
-
-      disconnectPlayer(room.code, playerId);
-      emitRoomState(io, room.code);
+      room.players.get(playerId)!.isConnected = false;
+      sync(io, room);
+      checkHostLater(io, room);
     });
-  });
-}
 
-// ─── Vote timeout helper ──────────────────────────────────────────────────────
+    // ── Lobby ────────────────────────────────────────────────────────────────
 
-function resolveVotesAndFinish(io: SocketIOServer, roomCode: string): void {
-  const room = getRoom(roomCode);
-  if (!room || room.phase !== "vote") return;
-
-  const eliminated = resolveEliminations(room);
-  const winners = evaluateWinners(room, eliminated);
-
-  room.eliminatedPlayerIds = eliminated;
-  room.winners = winners;
-  room.phase = "result";
-
-  emitRoomState(io, roomCode);
-}
-
-function scheduleVoteTimeout(io: SocketIOServer, roomCode: string): void {
-  setTimeout(() => {
-    const room = getRoom(roomCode);
-    if (!room || room.phase !== "vote") return;
-
-    // Auto-submit null (no kill) for every player who hasn't voted yet
-    for (const playerId of room.players.keys()) {
-      if (!room.votes.has(playerId)) {
-        room.votes.set(playerId, null);
+    on("room:kick", (room, playerId, data) => {
+      const target = room.players.get(String(data.targetPlayerId));
+      const result = kickPlayer(room, playerId, String(data.targetPlayerId));
+      if (result.ok && target) {
+        io.to(target.socketId).emit("room:kicked");
+        io.in(target.socketId).socketsLeave(room.code);
       }
-    }
+      return result;
+    });
+    on("room:set-roles", (room, playerId, data) => setSelectedRoles(room, playerId, data.roles));
+    on("game:set-timer", (room, playerId, data) => setDiscussionMinutes(room, playerId, data.minutes));
+    on("room:start-game", startGame);
 
-    resolveVotesAndFinish(io, roomCode);
-  }, VOTE_TIMER_SECONDS * 1000);
-}
+    // ── Game ─────────────────────────────────────────────────────────────────
 
-// ─── Night resolution helper ──────────────────────────────────────────────────
-
-function checkAndResolve(io: SocketIOServer, roomCode: string): void {
-  const room = getRoom(roomCode);
-  if (!room || room.phase !== "night-action") return;
-  if (!allSubmitted(room)) return;
-
-  const results = resolveNightActions(room);
-
-  // Send each player their private result
-  for (const [pid, player] of room.players) {
-    const result = results.get(pid);
-    if (result) {
-      io.to(player.socketId).emit("game:night-result", { result });
-    }
-  }
-
-  emitRoomState(io, roomCode);
+    on("game:night-action", (room, playerId, data) => submitNightAction(room, playerId, data.action));
+    on("game:continue-night", continueNight);
+    on("game:start-day", startDay);
+    on("game:end-discussion", (room, playerId) =>
+      room.hostId === playerId ? startVote(room) : { ok: false, error: "Only the host can do that" }
+    );
+    on("game:vote", (room, playerId, data) => submitVote(room, playerId, data.targetId));
+    on("game:reset", resetGame);
+  });
 }

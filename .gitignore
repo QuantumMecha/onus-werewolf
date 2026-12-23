@@ -33,6 +33,9 @@ infra/*.tfstate
 infra/*.tfstate.backup
 infra/terraform.tfvars
 
+# Where it's hosted
+.deploy-url
+
 # Test results
 playwright-report/
 test-results/

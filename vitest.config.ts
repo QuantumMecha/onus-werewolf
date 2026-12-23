@@ -7,7 +7,7 @@ export default defineConfig({
     environment: "node",
     include: ["tests/unit/**/*.test.ts", "tests/integration/**/*.test.ts"],
     alias: {
-      "~/": path.resolve(__dirname, "./src/"),
+      "~": path.resolve(__dirname, "./src"),
     },
   },
 });

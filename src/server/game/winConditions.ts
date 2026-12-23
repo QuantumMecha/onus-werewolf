@@ -1,382 +1,260 @@
-import type { GameRoom, ArtifactType, RoleType, WinnerResult } from "../store/types";
-import { WEREWOLF_ROLES, ALIEN_TEAM_ROLES } from "./roles";
+import type {
+  ArtifactType,
+  Card,
+  Elimination,
+  GameResult,
+  PlayerOutcome,
+  RoleType,
+  TeamType,
+} from "../store/types";
+import { neighborsOf } from "./actions";
+import { ARTIFACT_DEFINITIONS, getRoleDefinition, isAlien, isWerewolf } from "./roles";
 
-// ─── Vote tallying ────────────────────────────────────────────────────────────
-
-function tallyVotes(votes: Map<string, string | null>): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const [, target] of votes) {
-    if (target !== null) {
-      counts.set(target, (counts.get(target) ?? 0) + 1);
-    }
-  }
-  return counts;
+export interface VoteInput {
+  /** Player ids in seating order. */
+  seats: string[];
+  playerCards: Map<string, Card>;
+  artifacts: Map<string, ArtifactType>;
+  votes: Map<string, string | null>;
 }
 
-// ─── Effective role accounting for artifacts ─────────────────────────────────
-
-function getEffectiveRole(
-  playerId: string,
-  room: GameRoom
-): RoleType {
-  const artifact = room.assignedArtifacts.get(playerId);
-  if (artifact === "ClawOfWerewolf") return "Werewolf";
-  if (artifact === "BrandOfVillager") return "Villager";
-  if (artifact === "BowOfHunter") return "Hunter";
-  if (artifact === "CloakOfPrince") return "Prince";
-  if (artifact === "SwordOfBodyguard") return "Bodyguard";
-  if (artifact === "AlienArtifact") return "Alien";
-  return room.playerCards.get(playerId) ?? "Villager";
+/** What a card in front of a player really counts as at the end of the game. */
+export function finalRole(card: Card, artifact?: ArtifactType): RoleType {
+  return (artifact && ARTIFACT_DEFINITIONS[artifact].becomes) ?? card.as ?? card.role;
 }
 
-function isCursedAsWerewolf(playerId: string, room: GameRoom): boolean {
-  if (room.originalCards.get(playerId) !== "Cursed") return false;
-  // Cursed becomes a Werewolf if at least one Werewolf voted for them
-  return [...room.votes.entries()].some(([voterId, targetId]) => {
-    if (targetId !== playerId) return false;
-    return WEREWOLF_ROLES.includes(room.playerCards.get(voterId) ?? "Villager");
-  });
-}
-
-function isEffectiveWerewolf(playerId: string, room: GameRoom): boolean {
-  return WEREWOLF_ROLES.includes(getEffectiveRole(playerId, room)) || isCursedAsWerewolf(playerId, room);
-}
-
-// ─── Elimination resolution ───────────────────────────────────────────────────
-
-export function resolveEliminations(room: GameRoom): string[] {
-  const counts = tallyVotes(room.votes);
-  if (counts.size === 0) return [];
-
-  const maxVotes = Math.max(...counts.values());
-  if (maxVotes <= 1) return []; // One Night rule: ties at 1 = no one dies
-
-  let maxVoted = [...counts.entries()]
-    .filter(([, v]) => v === maxVotes)
-    .map(([id]) => id);
-
-  // Shield artifact + Prince: remove protected players from elimination candidates.
-  // If other tied players remain, they are eliminated instead.
-  // If all top-voted are protected, fall through to second-highest.
-  const protectedPlayers = maxVoted.filter(
+/** Everybody's role once the votes are in. A werewolf's vote turns the Cursed into one of them. */
+export function finalRoles({ seats, playerCards, artifacts, votes }: VoteInput): Map<string, RoleType> {
+  const roles = new Map(seats.map((id) => [id, finalRole(playerCards.get(id)!, artifacts.get(id))]));
+  const bitten = seats.filter(
     (id) =>
-      room.assignedArtifacts.get(id) === "Shield" ||
-      getEffectiveRole(id, room) === "Prince"
+      roles.get(id) === "Cursed" &&
+      seats.some((voter) => isWerewolf(roles.get(voter)!) && votes.get(voter) === id)
   );
-  if (protectedPlayers.length > 0) {
-    const unprotected = maxVoted.filter((id) => !protectedPlayers.includes(id));
-    if (unprotected.length > 0) {
-      maxVoted = unprotected;
-    } else {
-      // All top-voted are protected; use second-highest if ≥2 votes
-      const secondMax = Math.max(
-        0,
-        ...[...counts.entries()]
-          .filter(([id]) => !protectedPlayers.includes(id))
-          .map(([, v]) => v)
-      );
-      if (secondMax >= 2) {
-        maxVoted = [...counts.entries()]
-          .filter(([id, v]) => !protectedPlayers.includes(id) && v === secondMax)
-          .map(([id]) => id);
-      } else {
-        maxVoted = [];
-      }
-    }
-  }
-
-  // Hunter chain: eliminated Hunter also kills their target
-  const eliminated = new Set(maxVoted);
-  for (const id of maxVoted) {
-    const effectiveRole = getEffectiveRole(id, room);
-    if (effectiveRole === "Hunter") {
-      const hunterTarget = room.votes.get(id);
-      if (hunterTarget && hunterTarget !== id) {
-        eliminated.add(hunterTarget);
-      }
-    }
-  }
-
-  return [...eliminated];
+  for (const id of bitten) roles.set(id, "Werewolf");
+  return roles;
 }
 
-// ─── Win condition evaluation ─────────────────────────────────────────────────
-
-export function evaluateWinners(
-  room: GameRoom,
-  eliminated: string[]
-): WinnerResult[] {
-  const eliminatedSet = new Set(eliminated);
-  const playerIds = [...room.players.keys()];
-
-  const eliminatedWolves = eliminated.filter((id) => isEffectiveWerewolf(id, room));
-  const eliminatedTanners = eliminated.filter(
-    (id) => getEffectiveRole(id, room) === "Tanner"
+/** Wolves, aliens and villagers all in play at once: the two biggest vote-getters die. */
+function isThreeWay(roles: RoleType[]) {
+  return (
+    roles.some(isWerewolf) &&
+    roles.some(isAlien) &&
+    roles.some((r) => getRoleDefinition(r).team === "village")
   );
+}
 
-  const wolfPlayerIds = playerIds.filter((id) => isEffectiveWerewolf(id, room));
-  const wolfDealt = wolfPlayerIds.length > 0 ||
-    room.centerCards.some((r) => WEREWOLF_ROLES.includes(r));
+export function countVotes(input: VoteInput, roles = finalRoles(input)): Elimination[] {
+  const { seats, artifacts, votes } = input;
 
-  const minionIds = playerIds.filter(
-    (id) => room.playerCards.get(id) === "Minion"
-  );
-  const squireIds = playerIds.filter(
-    (id) => room.originalCards.get(id) === "Squire"
-  );
-  const apprenticeTannerIds = playerIds.filter(
-    (id) => room.originalCards.get(id) === "ApprenticeTanner"
-  );
-
-  // ONUA helpers — BodySnatcher card holder (playerCards) is also on alien team
-  const alienPlayerIds = playerIds.filter(
-    (id) =>
-      ALIEN_TEAM_ROLES.includes(room.originalCards.get(id) ?? "Villager") ||
-      room.playerCards.get(id) === "BodySnatcher"
-  );
-  const alienDealt = alienPlayerIds.length > 0 ||
-    room.centerCards.some((r) => ALIEN_TEAM_ROLES.includes(r));
-
-  const results: WinnerResult[] = [];
-
-  // ── SyntheticAlien: if eliminated, wins alone and everyone else loses ─────────
-  const syntheticAlienIds = playerIds.filter(
-    (id) => room.originalCards.get(id) === "SyntheticAlien"
-  );
-  const syntheticAlienEliminated = syntheticAlienIds.some((id) => eliminatedSet.has(id));
-  if (syntheticAlienEliminated) {
-    results.push({
-      team: "independent",
-      playerIds: syntheticAlienIds.filter((id) => eliminatedSet.has(id)),
-      message: "The Synthetic Alien was eliminated — they win and all other players lose!",
-    });
-    return results;
+  const guarded = new Set<string>();
+  for (const id of seats) {
+    if (artifacts.get(id) === "Shield") guarded.add(id);
+    const vote = votes.get(id);
+    if (roles.get(id) === "Bodyguard" && vote) guarded.add(vote);
   }
 
-  // ── Tanner ────────────────────────────────────────────────────────────────────
-  if (eliminatedTanners.length > 0) {
-    results.push({
-      team: "tanner",
-      playerIds: eliminatedTanners,
-      message: `${eliminatedTanners.map((id) => room.players.get(id)?.name).join(", ")} got their wish — Tanner wins!`,
-    });
+  const tally = new Map<string, number>();
+  for (const target of votes.values()) {
+    if (!target || guarded.has(target) || roles.get(target) === "Prince") continue;
+    tally.set(target, (tally.get(target) ?? 0) + 1);
   }
 
-  // ── Apprentice Tanner: wins if Tanner is eliminated; if no Tanner, wins only if self eliminated ──
-  const tannerInGame = playerIds.some((id) => room.originalCards.get(id) === "Tanner");
-  const apprenticeTannerWinners = apprenticeTannerIds.filter((id) => {
-    if (tannerInGame) {
-      return eliminatedTanners.length > 0;
-    } else {
-      return eliminatedSet.has(id);
-    }
-  });
-  if (apprenticeTannerWinners.length > 0) {
-    results.push({
-      team: "tanner",
-      playerIds: apprenticeTannerWinners,
-      message: tannerInGame
-        ? `${apprenticeTannerWinners.map((id) => room.players.get(id)?.name).join(", ")} (Apprentice Tanner) wins — the Tanner was eliminated!`
-        : `${apprenticeTannerWinners.map((id) => room.players.get(id)?.name).join(", ")} (Apprentice Tanner) wins — they were eliminated (no Tanner in game)!`,
-    });
-  }
-
-  // ── Mortician: wins if a neighbor was eliminated and they survived ─────────────
-  const morticianIds = playerIds.filter(
-    (id) => room.originalCards.get(id) === "Mortician"
-  );
-  for (const morticianId of morticianIds) {
-    if (eliminatedSet.has(morticianId)) continue;
-    const idx = playerIds.indexOf(morticianId);
-    const left = playerIds[(idx - 1 + playerIds.length) % playerIds.length]!;
-    const right = playerIds[(idx + 1) % playerIds.length]!;
-    const neighbors = left === right ? [left] : [left, right];
-    const neighborDied = neighbors.some(
-      (id) => id !== morticianId && eliminatedSet.has(id)
-    );
-    if (neighborDied) {
-      results.push({
-        team: "independent",
-        playerIds: [morticianId],
-        message: `${room.players.get(morticianId)?.name ?? "Mortician"}'s neighbor was eliminated — Mortician wins!`,
-      });
+  const counts = [...new Set(tally.values())].sort((a, b) => b - a);
+  const withVotes = (n: number) => seats.filter((id) => tally.get(id) === n);
+  let doomed: string[] = [];
+  if (counts[0] !== undefined && counts[0] >= 2) {
+    doomed = withVotes(counts[0]);
+    if (doomed.length === 1 && counts[1] !== undefined && isThreeWay([...roles.values()])) {
+      doomed.push(...withVotes(counts[1]));
     }
   }
 
-  // ── Blob: wins if Blob and both neighbors all survive ─────────────────────────
-  const blobIds = playerIds.filter(
-    (id) => room.originalCards.get(id) === "Blob"
-  );
-  for (const blobId of blobIds) {
-    const idx = playerIds.indexOf(blobId);
-    const left = playerIds[(idx - 1 + playerIds.length) % playerIds.length]!;
-    const right = playerIds[(idx + 1) % playerIds.length]!;
-    const blobTeam = Array.from(new Set([blobId, left, right]));
-    if (blobTeam.every((id) => !eliminatedSet.has(id))) {
-      results.push({
-        team: "blob",
-        playerIds: blobTeam,
-        message: "The Blob survived with its absorbed neighbors — Blob wins!",
-      });
+  const dead: Elimination[] = doomed.map((playerId) => ({ playerId, cause: "vote" }));
+  // A dying Hunter takes their pick along, who may be a Hunter too
+  for (const { playerId } of dead) {
+    if (roles.get(playerId) !== "Hunter") continue;
+    const shot = votes.get(playerId);
+    if (shot && !guarded.has(shot) && !dead.some((d) => d.playerId === shot)) {
+      dead.push({ playerId: shot, cause: "hunter" });
     }
   }
+  return dead;
+}
 
-  // ── Groob wins if Zerb is eliminated and Groob survives ──────────────────────
-  const groobId = playerIds.find((id) => room.originalCards.get(id) === "Groob");
-  const zerbId = playerIds.find((id) => room.originalCards.get(id) === "Zerb");
-  if (groobId && zerbId) {
-    if (eliminatedSet.has(zerbId) && !eliminatedSet.has(groobId)) {
-      results.push({
-        team: "alien",
-        playerIds: [groobId],
-        message: "Zerb was eliminated and Groob survived — Groob wins!",
-      });
-    }
-    if (eliminatedSet.has(groobId) && !eliminatedSet.has(zerbId)) {
-      results.push({
-        team: "alien",
-        playerIds: [zerbId],
-        message: "Groob was eliminated and Zerb survived — Zerb wins!",
-      });
-    }
-  }
+export function judge(
+  input: VoteInput,
+  eliminated: Elimination[],
+  roles = finalRoles(input)
+): GameResult {
+  const { seats, artifacts, votes } = input;
+  const dead = new Set(eliminated.map((e) => e.playerId));
+  const has = (test: (r: RoleType) => boolean) => seats.filter((id) => test(roles.get(id)!));
+  const died = (ids: string[]) => ids.some((id) => dead.has(id));
+  const is = (role: RoleType) => (r: RoleType) => r === role;
 
-  // ── Alien team (plain Alien only): wins if no Alien is eliminated ─────────────
-  const plainAlienIds = playerIds.filter(
-    (id) => room.originalCards.get(id) === "Alien"
-  );
-  const alienTeamAlive = alienDealt && alienPlayerIds.every((id) => !eliminatedSet.has(id));
-  if (plainAlienIds.length > 0 && alienTeamAlive) {
-    results.push({
-      team: "alien",
-      playerIds: alienPlayerIds,
-      message: "No Aliens were eliminated — Alien team wins!",
-    });
-  }
+  const wolves = has(isWerewolf);
+  const aliens = has(isAlien);
+  const groobs = has(is("Groob"));
+  const zerbs = has(is("Zerb"));
+  const tanners = has(is("Tanner"));
+  const leaders = has(is("Leader"));
 
-  // ── Squire no-wolf-player win: if no players are Werewolves, Squire wins if any other player dies ──
-  if (wolfPlayerIds.length === 0 && squireIds.length > 0 && eliminated.length > 0) {
-    const nonSquireDied = eliminated.some((id) => !squireIds.includes(id));
-    if (nonSquireDied) {
-      results.push({
-        team: "werewolf",
-        playerIds: squireIds,
-        message: "No Werewolves were in play — the Squire wins because another player was eliminated!",
-      });
-    }
-  }
+  const feud = groobs.length > 0 && zerbs.length > 0;
+  const threeWay = isThreeWay([...roles.values()]);
+  const wolfDied = died(wolves);
+  const alienDied = died(aliens);
+  const tannerDied = died(tanners);
+  const syntheticDied = died(has(is("SyntheticAlien")));
+  const allPointAtLeader =
+    aliens.length > 0 &&
+    leaders.some((leader) => aliens.every((id) => votes.get(id) === leader));
 
-  // ── Village + Werewolf conditions ─────────────────────────────────────────────
-  const anyWolfEliminated = eliminatedWolves.length > 0;
-  const anyAlienEliminated = alienPlayerIds.some((id) => eliminatedSet.has(id));
-  const villageWins = anyWolfEliminated || anyAlienEliminated;
+  // ── The three big teams ──────────────────────────────────────────────────────
 
-  if (villageWins) {
-    const villageTeam = playerIds.filter(
-      (id) =>
-        !isEffectiveWerewolf(id, room) &&
-        room.playerCards.get(id) !== "Minion" &&
-        room.originalCards.get(id) !== "Squire" &&
-        getEffectiveRole(id, room) !== "Tanner" &&
-        room.originalCards.get(id) !== "ApprenticeTanner" &&
-        !ALIEN_TEAM_ROLES.includes(room.originalCards.get(id) ?? "Villager") &&
-        room.playerCards.get(id) !== "BodySnatcher"
-    );
-    results.push({
-      team: "village",
-      playerIds: villageTeam,
-      message: anyWolfEliminated
-        ? "A werewolf was found — Village wins!"
-        : "An Alien was eliminated — Village wins!",
-    });
-  } else if (eliminated.length > 0) {
-    // Someone died but no wolf/alien eliminated
-    const tannerDied = eliminatedTanners.length > 0;
-    const allWolvesInCenter =
-      wolfPlayerIds.length === 0 &&
-      room.centerCards.some((r) => WEREWOLF_ROLES.includes(r));
-
-    if (tannerDied && allWolvesInCenter) {
-      results.push({
-        team: "werewolf",
-        playerIds: [],
-        message: "The Tanner died but all werewolves were in the center — Village loses anyway!",
-      });
-    } else if (!tannerDied || wolfPlayerIds.length > 0 || results.length === 0) {
-      if (!wolfDealt && minionIds.length > 0) {
-        const nonMinionDied = eliminated.some((id) => !minionIds.includes(id));
-        if (nonMinionDied) {
-          results.push({
-            team: "werewolf",
-            playerIds: [...wolfPlayerIds, ...minionIds, ...squireIds],
-            message: "No werewolves were dealt and a villager died — Werewolf team wins!",
-          });
-        } else {
-          const villageTeam = playerIds.filter(
-            (id) =>
-              !isEffectiveWerewolf(id, room) &&
-              room.playerCards.get(id) !== "Minion" &&
-              room.originalCards.get(id) !== "Squire" &&
-              getEffectiveRole(id, room) !== "Tanner" &&
-              room.originalCards.get(id) !== "ApprenticeTanner" &&
-              !ALIEN_TEAM_ROLES.includes(room.originalCards.get(id) ?? "Villager") &&
-              room.playerCards.get(id) !== "BodySnatcher"
-          );
-          results.push({
-            team: "village",
-            playerIds: villageTeam,
-            message: "The Minion was found — Village wins!",
-          });
-        }
-      } else if (wolfPlayerIds.length > 0 || minionIds.length > 0) {
-        results.push({
-          team: "werewolf",
-          playerIds: [...wolfPlayerIds, ...minionIds, ...squireIds],
-          message: "No werewolves were eliminated — Werewolf team wins!",
-        });
-      } else if (!alienDealt && results.length === 0) {
-        // Pure village game, non-tanner died — village wins
-        const villageTeam = playerIds.filter(
-          (id) =>
-            !isEffectiveWerewolf(id, room) &&
-            room.playerCards.get(id) !== "Minion" &&
-            room.originalCards.get(id) !== "Squire" &&
-            getEffectiveRole(id, room) !== "Tanner" &&
-            room.originalCards.get(id) !== "ApprenticeTanner" &&
-            room.playerCards.get(id) !== "BodySnatcher"
-        );
-        results.push({
-          team: "village",
-          playerIds: villageTeam,
-          message: "Someone was eliminated — Village wins!",
-        });
-      }
-    }
+  let village: [boolean, string];
+  if (syntheticDied) village = [false, "The Synthetic Alien died"];
+  else if (allPointAtLeader) village = [false, "Every alien voted for the Leader"];
+  else if (threeWay) {
+    village =
+      wolfDied && alienDied
+        ? [true, "A werewolf and an alien both died"]
+        : [false, "It takes a dead werewolf and a dead alien"];
+  } else if (wolves.length + aliens.length > 0) {
+    if (wolfDied) village = [true, "A werewolf died"];
+    else if (alienDied) village = [true, "An alien died"];
+    else village = [false, wolves.length ? "No werewolf died" : "No alien died"];
   } else {
-    // No eliminations
-    if (wolfPlayerIds.length > 0) {
-      results.push({
-        team: "werewolf",
-        playerIds: [...wolfPlayerIds, ...minionIds, ...squireIds],
-        message: "No one died — Werewolf team wins!",
-      });
-    } else if (!alienDealt) {
-      const villageTeam = playerIds.filter(
-        (id) =>
-          !isEffectiveWerewolf(id, room) &&
-          room.playerCards.get(id) !== "Minion" &&
-          room.originalCards.get(id) !== "Squire" &&
-          getEffectiveRole(id, room) !== "Tanner" &&
-          room.originalCards.get(id) !== "ApprenticeTanner" &&
-          room.playerCards.get(id) !== "BodySnatcher"
-      );
-      results.push({
-        team: "village",
-        playerIds: villageTeam,
-        message: "No one died and there were no werewolves — Village wins!",
-      });
-    }
+    village = dead.size
+      ? [false, "There was nobody to hunt, but somebody died"]
+      : [true, "There was nobody to hunt, and nobody died"];
   }
 
-  return results;
+  let pack: [boolean, string];
+  if (wolves.length === 0) pack = [false, "Nobody was a werewolf"];
+  else if (wolfDied) pack = [false, "A werewolf died"];
+  else if (tannerDied) pack = [false, "The Tanner died"];
+  else if (threeWay && !alienDied) pack = [false, "No alien died"];
+  else pack = [true, threeWay ? "An alien died and every werewolf survived" : "Every werewolf survived"];
+
+  let ufo: [boolean, string];
+  if (aliens.length === 0) ufo = [false, "Nobody was an alien"];
+  else if (syntheticDied) ufo = [false, "The Synthetic Alien died"];
+  else if (allPointAtLeader) ufo = [true, "Every alien voted for the Leader"];
+  else if (alienDied) ufo = [false, "An alien died"];
+  else if (tannerDied) ufo = [false, "The Tanner died"];
+  else if (threeWay && !wolfDied) ufo = [false, "No werewolf died"];
+  else ufo = [true, threeWay ? "A werewolf died and every alien survived" : "Every alien survived"];
+
+  // ── Each player ──────────────────────────────────────────────────────────────
+
+  const verdict = (id: string): { team: TeamType; won: boolean; reason: string } => {
+    const role = roles.get(id)!;
+    const team = getRoleDefinition(role).team;
+    const own = (won: boolean, yes: string, no: string, t: TeamType = team) => ({
+      team: t,
+      won,
+      reason: won ? yes : no,
+    });
+    const alive = !dead.has(id);
+
+    switch (role) {
+      case "Minion":
+      case "Squire":
+        if (wolves.length === 0) {
+          return own(
+            [...dead].some((d) => d !== id),
+            "Nobody was a werewolf, and somebody else died",
+            "Nobody was a werewolf, and nobody else died"
+          );
+        }
+        break;
+      case "Tanner":
+        return own(!alive, "Got what they wanted: they died", "Still alive");
+      case "ApprenticeTanner":
+        return tanners.length
+          ? own(tannerDied, "The Tanner died", "The Tanner is still alive")
+          : own(!alive, "Took over from the Tanner, and died", "Still alive");
+      case "SyntheticAlien":
+        return own(!alive, "Got what they wanted: they died", "Still alive");
+      case "Mortician":
+        return own(died(neighborsOf(id, seats)), "A neighbour died", "Neither neighbour died");
+      case "Blob":
+        return own(
+          !died([id, ...neighborsOf(id, seats)]),
+          "Every part of the Blob survived",
+          "Part of the Blob died"
+        );
+      case "Groob":
+      case "Zerb": {
+        if (!feud) break;
+        const rival = role === "Groob" ? "Zerb" : "Groob";
+        const won = alive && died(role === "Groob" ? zerbs : groobs);
+        // Every alien pointing at the Leader wins it for all of them
+        if (allPointAtLeader) return own(true, ufo[1], "");
+        return own(won, `${rival} died`, alive ? `${rival} is still alive` : "Died", "independent");
+      }
+      case "Leader":
+        if (feud) {
+          return own(
+            !allPointAtLeader && !died([...groobs, ...zerbs]),
+            "Groob and Zerb both survived",
+            allPointAtLeader ? village[1] : "Groob or Zerb died",
+            "independent"
+          );
+        }
+        break;
+    }
+
+    const [won, reason] = team === "werewolf" ? pack : team === "alien" ? ufo : village;
+    return { team, won, reason };
+  };
+
+  const base = new Map(seats.map((id) => [id, verdict(id)]));
+  const outcomes: PlayerOutcome[] = seats.map((id) => {
+    const v = base.get(id)!;
+    if (artifacts.get(id) === "DaggerOfTraitor") {
+      const betrayed = seats.some((o) => o !== id && base.get(o)!.team === v.team && dead.has(o));
+      return {
+        playerId: id,
+        role: roles.get(id)!,
+        team: v.team,
+        won: betrayed,
+        reason: betrayed ? "Betrayed their team: a teammate died" : "No teammate died to betray",
+      };
+    }
+    return { playerId: id, role: roles.get(id)!, ...v };
+  });
+
+  // ── The headline ─────────────────────────────────────────────────────────────
+
+  const winners = outcomes.filter((o) => o.won);
+  const names: string[] = [];
+  const reasons: string[] = [];
+  const add = (name: string, reason: string) => {
+    names.push(name);
+    if (!reasons.includes(reason)) reasons.push(reason);
+  };
+  const onTeam = (team: TeamType) => winners.some((o) => o.team === team);
+  if (village[0] && onTeam("village")) add("Village", village[1]);
+  if (pack[0] && onTeam("werewolf")) add("Werewolves", pack[1]);
+  if (ufo[0] && onTeam("alien")) add("Aliens", ufo[1]);
+  for (const o of winners) {
+    const big = o.team === "village" ? village[0] : o.team === "werewolf" ? pack[0] : o.team === "alien" && ufo[0];
+    if (big) continue;
+    const name = getRoleDefinition(o.role).name;
+    if (!names.includes(name)) add(name, o.reason);
+  }
+
+  const joined =
+    names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  const plural = names.length > 1 || names[0] === "Werewolves" || names[0] === "Aliens";
+  const losing = [village, pack, ufo].find(([won]) => !won)!;
+
+  return {
+    headline: names.length ? `${joined} win${plural ? "" : "s"}` : "Nobody wins",
+    detail: names.length ? `${reasons.join(". ")}.` : `${losing[1]}.`,
+    winningTeams: [...new Set(winners.map((o) => o.team))],
+    outcomes,
+  };
 }

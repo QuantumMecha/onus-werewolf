@@ -1,242 +1,236 @@
-import { describe, it, expect, beforeEach } from "vitest";
-import {
-  createRoom,
-  addPlayer,
-  kickPlayer,
-  setSelectedRoles,
-  startGame,
-  serializeRoom,
-  submitNightAction,
-  allSubmitted,
-  resetGame,
-} from "../../src/server/store/gameStore";
+import { describe, expect, it } from "vitest";
+import * as store from "~/server/store/gameStore";
+import type { GameRoom, RoleType } from "~/server/store/types";
 
-// Each test should use unique player IDs to avoid cross-test contamination
-// since the store is module-level (shared between tests in the same process).
-// We use a counter to generate unique IDs.
-let counter = 0;
-function uid(): string {
-  return `player_${++counter}_${Date.now()}`;
+/** A room with players a, b, c… The host is a. */
+function lobby(count: number): GameRoom {
+  const ids = "abcdefghijkl".slice(0, count).split("");
+  const room = store.createRoom("a", "A", "sock-a");
+  for (const id of ids.slice(1)) store.joinRoom(room.code, id, id.toUpperCase(), `sock-${id}`);
+  return room;
 }
 
-describe("createRoom", () => {
-  it("generates a 5-char room code", () => {
-    const hostId = uid();
-    const room = createRoom(hostId, "Alice", "socket1");
-    expect(room.code).toHaveLength(5);
-    expect(room.code).toMatch(/^[A-Z2-9]+$/);
+function dealt(...roles: RoleType[]): GameRoom {
+  const room = lobby(roles.length - 3);
+  room.selectedRoles = roles;
+  store.deal(room, roles);
+  return room;
+}
+
+const pass = { players: [], centers: [] };
+const errorOf = (r: store.Outcome) => (r.ok ? null : r.error);
+
+describe("lobby", () => {
+  it("joins, rejoins and renames duplicates", () => {
+    const room = lobby(2);
+    store.joinRoom(room.code.toLowerCase(), "x", "b", "s");
+    expect([...room.players.values()].map((p) => p.name)).toEqual(["A", "B", "b 2"]);
+    store.joinRoom(room.code, "b", "whatever", "new-sock");
+    expect(room.players.size).toBe(3);
+    expect(room.players.get("b")!.socketId).toBe("new-sock");
   });
 
-  it("host is added as first player", () => {
-    const hostId = uid();
-    const room = createRoom(hostId, "Alice", "socket1");
-    expect(room.players.has(hostId)).toBe(true);
-    expect(room.players.get(hostId)?.name).toBe("Alice");
+  it("turns away strangers from a full, running or missing game", () => {
+    const full = lobby(12);
+    expect(store.joinRoom(full.code, "z", "Z", "s")).toMatchObject({ ok: false });
+    const running = dealt("Werewolf", "Seer", "Villager", "Drunk", "Robber", "Tanner");
+    expect(store.joinRoom(running.code, "z", "Z", "s")).toMatchObject({ ok: false });
+    expect(store.joinRoom("NOPE1", "z", "Z", "s")).toMatchObject({ ok: false });
   });
 
-  it("starts in lobby phase", () => {
-    const room = createRoom(uid(), "Alice", "s1");
-    expect(room.phase).toBe("lobby");
-  });
-});
-
-describe("addPlayer", () => {
-  it("adds a second player to an existing room", () => {
-    const hostId = uid();
-    const room = createRoom(hostId, "Alice", "s1");
-    const bobId = uid();
-    const result = addPlayer(room.code, bobId, "Bob", "s2");
-    expect("error" in result).toBe(false);
-    if (!("error" in result)) {
-      expect(result.room.players.size).toBe(2);
-    }
+  it("only the host kicks, picks roles and starts", () => {
+    const room = lobby(3);
+    expect(store.kickPlayer(room, "b", "c").ok).toBe(false);
+    expect(store.setSelectedRoles(room, "b", []).ok).toBe(false);
+    expect(store.startGame(room, "b").ok).toBe(false);
+    expect(store.kickPlayer(room, "a", "a").ok).toBe(false);
+    expect(store.kickPlayer(room, "a", "c").ok).toBe(true);
+    expect(store.setSelectedRoles(room, "a", ["Nope"]).ok).toBe(false);
   });
 
-  it("returns error when room not found", () => {
-    const result = addPlayer("XXXXX", uid(), "Bob", "s2");
-    expect("error" in result).toBe(true);
+  it("won't start a broken deck, or with somebody offline", () => {
+    const room = lobby(3);
+    expect(errorOf(store.startGame(room, "a"))).toBe("Add 6 more cards");
+    room.selectedRoles = ["Werewolf", "Seer", "Villager", "Drunk", "Robber", "Tanner"];
+    room.players.get("b")!.isConnected = false;
+    expect(errorOf(store.startGame(room, "a"))).toContain("offline");
+    room.players.get("b")!.isConnected = true;
+    expect(store.startGame(room, "a").ok).toBe(true);
+    expect(room.phase).toBe("night-action");
   });
 
-  it("returns error when game is already in progress", () => {
-    const hostId = uid();
-    const p2 = uid();
-    const room = createRoom(hostId, "Host", "s1");
-    addPlayer(room.code, p2, "P2", "s2");
-    const roles = ["Werewolf", "Villager", "Seer", "Tanner", "Robber"] as const;
-    setSelectedRoles(room.code, hostId, [...roles]);
-    startGame(room.code, hostId);
-    const result = addPlayer(room.code, uid(), "Late", "s3");
-    expect("error" in result).toBe(true);
-    if ("error" in result) {
-      expect(result.error).toMatch(/in progress/i);
-    }
-  });
-});
-
-describe("kickPlayer", () => {
-  it("removes the target player from the room", () => {
-    const hostId = uid();
-    const targetId = uid();
-    const room = createRoom(hostId, "Host", "s1");
-    addPlayer(room.code, targetId, "Target", "s2");
-    const result = kickPlayer(room.code, hostId, targetId);
-    expect("error" in result).toBe(false);
-    if (!("error" in result)) {
-      expect(result.room.players.has(targetId)).toBe(false);
-    }
-  });
-
-  it("returns error when caller is not host", () => {
-    const hostId = uid();
-    const p2 = uid();
-    const room = createRoom(hostId, "Host", "s1");
-    addPlayer(room.code, p2, "P2", "s2");
-    const result = kickPlayer(room.code, p2, hostId);
-    expect("error" in result).toBe(true);
-    if ("error" in result) {
-      expect(result.error).toMatch(/not the host/i);
-    }
+  it("hands the host's seat over when they leave", () => {
+    const room = lobby(3);
+    store.leaveRoom(room, "a");
+    expect(room.hostId).toBe("b");
+    store.leaveRoom(room, "b");
+    store.leaveRoom(room, "c");
+    expect(store.getRoom(room.code)).toBeUndefined();
   });
 });
 
-describe("setSelectedRoles", () => {
-  it("returns error when caller is not host", () => {
-    const hostId = uid();
-    const p2 = uid();
-    const room = createRoom(hostId, "Host", "s1");
-    addPlayer(room.code, p2, "P2", "s2");
-    const result = setSelectedRoles(room.code, p2, ["Werewolf", "Villager", "Seer", "Tanner", "Robber"]);
-    expect("error" in result).toBe(true);
+describe("the night", () => {
+  it("waits for everybody, then resolves at once", () => {
+    const room = dealt("Robber", "Werewolf", "Villager", "Drunk", "Seer", "Tanner");
+    expect(store.submitNightAction(room, "a", { players: ["b"], centers: [] }).ok).toBe(true);
+    expect(room.playerCards.get("a")!.role).toBe("Robber");
+    expect(store.privateState(room, "a").report).toBeNull();
+    store.submitNightAction(room, "b", pass);
+    expect(room.phase).toBe("night-action");
+    store.submitNightAction(room, "c", pass);
+    expect(room.phase).toBe("night-result");
+    expect(room.playerCards.get("a")!.role).toBe("Werewolf");
+    expect(store.privateState(room, "a").report![1]!.title).toBe("You robbed B");
   });
 
-  it("sets roles successfully for host", () => {
-    const hostId = uid();
-    const room = createRoom(hostId, "Host", "s1");
-    const result = setSelectedRoles(room.code, hostId, ["Werewolf", "Villager", "Villager", "Seer"]);
-    expect("error" in result).toBe(false);
-    if (!("error" in result)) {
-      expect(result.room.selectedRoles).toHaveLength(4);
-    }
-  });
-});
-
-describe("startGame", () => {
-  it("rejects when wrong number of roles selected", () => {
-    const hostId = uid();
-    const room = createRoom(hostId, "Host", "s1");
-    setSelectedRoles(room.code, hostId, ["Werewolf", "Villager"]);
-    const result = startGame(room.code, hostId);
-    expect("error" in result).toBe(true);
-    if ("error" in result) {
-      expect(result.error).toMatch(/select exactly/i);
-    }
+  it("refuses changes of mind and cheating", () => {
+    const room = dealt("Robber", "Werewolf", "Villager", "Drunk", "Seer", "Tanner");
+    expect(store.submitNightAction(room, "a", { players: ["a"], centers: [] }).ok).toBe(false);
+    store.submitNightAction(room, "a", { players: ["b"], centers: [] });
+    expect(errorOf(store.submitNightAction(room, "a", { players: ["c"], centers: [] }))).toContain("already");
   });
 
-  it("deals correct number of cards (players + 3 center)", () => {
-    const hostId = uid();
-    const p2 = uid();
-    const room = createRoom(hostId, "Host", "s1");
-    addPlayer(room.code, p2, "P2", "s2");
-    setSelectedRoles(room.code, hostId, ["Werewolf", "Villager", "Seer", "Tanner", "Robber"]);
-    const result = startGame(room.code, hostId);
-    expect("error" in result).toBe(false);
-    if (!("error" in result)) {
-      expect(result.room.playerCards.size).toBe(2);
-      expect(result.room.centerCards).toHaveLength(3);
-      expect(result.room.phase).toBe("night-action");
-    }
+  it("doppelganger finds out who they are once, then acts", () => {
+    const room = dealt("Doppelganger", "Seer", "Werewolf", "Villager", "Tanner", "Drunk");
+    expect(store.submitNightAction(room, "a", pass).ok).toBe(false);
+    expect(store.submitNightAction(room, "a", { players: ["b"], centers: [] }).ok).toBe(true);
+    expect(store.privateState(room, "a")).toMatchObject({ copied: { playerId: "b", role: "Seer" }, hasSubmitted: false });
+    // The second pick is a Seer's, not another copy
+    expect(store.submitNightAction(room, "a", { players: [], centers: [0, 1] }).ok).toBe(true);
+    expect(room.copied!.playerId).toBe("b");
+    expect(store.privateState(room, "a").hasSubmitted).toBe(true);
+    expect(store.privateState(room, "b").copied).toBeNull();
   });
 
-  it("rejects when caller is not host", () => {
-    const hostId = uid();
-    const p2 = uid();
-    const room = createRoom(hostId, "Host", "s1");
-    addPlayer(room.code, p2, "P2", "s2");
-    setSelectedRoles(room.code, hostId, ["Werewolf", "Villager", "Seer", "Tanner", "Robber"]);
-    const result = startGame(room.code, p2);
-    expect("error" in result).toBe(true);
-  });
-});
-
-describe("serializeRoom", () => {
-  it("does not expose playerCards (private info)", () => {
-    const hostId = uid();
-    const room = createRoom(hostId, "Host", "s1");
-    const serialized = serializeRoom(room);
-    expect((serialized as unknown as Record<string, unknown>).playerCards).toBeUndefined();
+  it("werewolves and aliens know their team before anybody picks", () => {
+    const team = (room: GameRoom) => [...room.players.keys()].map((id) => store.privateState(room, id).teammates);
+    expect(team(dealt("Werewolf", "AlphaWolf", "DreamWolf", "MysticWolf", "Seer", "Tanner", "Drunk", "Hunter"))).toEqual([
+      ["b", "c", "d"], ["a", "c", "d"], null, ["a", "b", "c"], null,
+    ]);
+    expect(team(dealt("Alien", "SyntheticAlien", "BodySnatcher", "Groob", "Minion", "Seer", "Tanner", "Drunk"))).toEqual([
+      ["b", "c", "d"], ["a", "c", "d"], ["a", "b", "d"], ["a", "b", "c"], [],
+    ]);
+    expect(team(dealt("Mason", "Mason", "Minion", "Squire", "Werewolf", "Seer", "Tanner", "Drunk"))).toEqual([
+      ["b"], ["a"], ["e"], ["e"], [],
+    ]);
+    // A werewolf in the center is nobody's teammate
+    expect(team(dealt("Werewolf", "Seer", "Villager", "Werewolf", "Drunk", "Hunter"))[0]).toEqual([]);
   });
 
-  it("serializes players array correctly", () => {
-    const hostId = uid();
-    const room = createRoom(hostId, "Host", "s1");
-    const serialized = serializeRoom(room);
-    expect(Array.isArray(serialized.players)).toBe(true);
-    expect(serialized.players[0]?.isHost).toBe(true);
+  it("the team is the one that was dealt, whatever moves in the night", () => {
+    const room = dealt("Werewolf", "Werewolf", "Robber", "Troublemaker", "Seer", "Tanner", "Drunk");
+    store.submitNightAction(room, "c", { players: ["a"], centers: [] });
+    store.submitNightAction(room, "d", { players: ["b", "c"], centers: [] });
+    store.submitNightAction(room, "a", pass);
+    store.submitNightAction(room, "b", pass);
+    expect(room.phase).toBe("night-result");
+    expect(store.privateState(room, "a").teammates).toEqual(["b"]);
+    expect(store.privateState(room, "a").report!.map((e) => e.title)).toEqual(["You started as the Werewolf"]);
   });
 
-  it("includes finalCards only in result phase", () => {
-    const hostId = uid();
-    const p2 = uid();
-    const room = createRoom(hostId, "Host", "s1");
-    addPlayer(room.code, p2, "P2", "s2");
-    setSelectedRoles(room.code, hostId, ["Werewolf", "Villager", "Seer", "Tanner", "Robber"]);
-    startGame(room.code, hostId);
+  it("a doppelganger who copies a werewolf learns the team, and the wolf doesn't until morning", () => {
+    const room = dealt("Doppelganger", "Werewolf", "Seer", "Villager", "Tanner", "Drunk");
+    expect(store.privateState(room, "a").teammates).toBeNull();
+    store.submitNightAction(room, "a", { players: ["b"], centers: [] });
+    expect(store.privateState(room, "a").teammates).toEqual(["b"]);
+    expect(store.privateState(room, "b").teammates).toEqual([]);
+  });
 
-    const duringGame = serializeRoom(room);
-    expect(duringGame.finalCards).toBeUndefined();
-
-    room.phase = "result";
-    const afterGame = serializeRoom(room);
-    expect(afterGame.finalCards).toBeDefined();
+  it("the host can go on without players who dropped out", () => {
+    const room = dealt("Werewolf", "Drunk", "Doppelganger", "AlphaWolf", "Seer", "Tanner");
+    store.submitNightAction(room, "a", pass);
+    expect(store.continueNight(room, "a").ok).toBe(false);
+    room.players.get("b")!.isConnected = false;
+    room.players.get("c")!.isConnected = false;
+    expect(store.serializeRoom(room).nightStalled).toBe(true);
+    expect(store.continueNight(room, "b").ok).toBe(false);
+    expect(store.continueNight(room, "a").ok).toBe(true);
+    expect(room.phase).toBe("night-result");
   });
 });
 
-describe("submitNightAction", () => {
-  function setupStartedGame() {
-    const hostId = uid();
-    const p2 = uid();
-    const room = createRoom(hostId, "Host", "s1");
-    addPlayer(room.code, p2, "P2", "s2");
-    setSelectedRoles(room.code, hostId, ["Seer", "Villager", "Werewolf", "Tanner", "Robber"]);
-    startGame(room.code, hostId);
-    return { room, hostId, p2 };
+describe("secrets", () => {
+  it("nobody can tell who is still choosing", () => {
+    const room = dealt("Doppelganger", "Seer", "Werewolf", "Villager", "Tanner", "Drunk");
+    const seen = () => ({ ...store.serializeRoom(room), now: 0 });
+    const before = seen();
+    store.submitNightAction(room, "b", pass);
+    expect(seen()).toEqual(before);
+    store.submitNightAction(room, "a", { players: ["b"], centers: [] });
+    expect(seen()).toEqual(before);
+  });
+
+  it("nothing private is in the public state before the end", () => {
+    const room = dealt("Robber", "Werewolf", "Revealer", "Tanner", "Drunk", "Hunter");
+    const check = () => {
+      const { selectedRoles: _, ...rest } = store.serializeRoom(room);
+      return JSON.stringify(rest);
+    };
+    const noRoles = (s: string) =>
+      ["Robber", "Werewolf", "Tanner", "Drunk", "Hunter"].forEach((r) => expect(s).not.toContain(r));
+    noRoles(check());
+    store.submitNightAction(room, "a", { players: ["b"], centers: [] });
+    store.submitNightAction(room, "b", pass);
+    store.submitNightAction(room, "c", { players: ["b"], centers: [] });
+    noRoles(check());
+    store.startDay(room, "a");
+    // The revealed card is public now, and it's all that is
+    expect(store.serializeRoom(room).revealedPlayers).toEqual([{ playerId: "b", role: "Robber" }]);
+    store.startVote(room);
+    store.submitVote(room, "a", "b");
+    expect(check()).not.toContain("Werewolf");
+    expect(store.serializeRoom(room).votesSubmittedCount).toBe(1);
+    expect(store.serializeRoom(room).result).toBeNull();
+  });
+});
+
+describe("vote and after", () => {
+  function voting() {
+    const room = dealt("Werewolf", "Seer", "Villager", "Tanner", "Drunk", "Hunter");
+    for (const id of "abc") store.submitNightAction(room, id, pass);
+    store.startDay(room, "a");
+    store.startVote(room);
+    return room;
   }
 
-  it("returns accepted after one of two players submits", () => {
-    const { room, hostId } = setupStartedGame();
-    // Figure out which player got which role — submit no-action for host
-    const result = submitNightAction(room.code, hostId, { type: "no-action" });
-    // With 2 players, after 1 submits it's not all-submitted yet
-    expect(result.status).toBe("accepted");
+  it("one real vote each, never for yourself", () => {
+    const room = voting();
+    expect(store.submitVote(room, "a", "a").ok).toBe(false);
+    expect(store.submitVote(room, "a", "nobody").ok).toBe(false);
+    expect(store.submitVote(room, "a", null).ok).toBe(false);
+    expect(store.submitVote(room, "a", "b").ok).toBe(true);
+    expect(store.submitVote(room, "a", "c").ok).toBe(false);
   });
 
-  it("returns all-submitted when every player has submitted", () => {
-    const { room, hostId, p2 } = setupStartedGame();
-    submitNightAction(room.code, hostId, { type: "no-action" });
-    const result = submitNightAction(room.code, p2, { type: "no-action" });
-    expect(result.status).toBe("all-submitted");
-  });
-});
-
-describe("resetGame", () => {
-  it("returns room to lobby phase", () => {
-    const hostId = uid();
-    const room = createRoom(hostId, "Host", "s1");
-    room.phase = "result";
-    const result = resetGame(room.code, hostId);
-    expect("error" in result).toBe(false);
-    if (!("error" in result)) {
-      expect(result.room.phase).toBe("lobby");
-    }
+  it("finishes when everybody voted, and shows everything", () => {
+    const room = voting();
+    store.submitVote(room, "a", "b");
+    store.submitVote(room, "b", "a");
+    store.submitVote(room, "c", "a");
+    const { phase, result } = store.serializeRoom(room);
+    expect(phase).toBe("result");
+    expect(result).toMatchObject({ headline: "Village wins", eliminated: [{ playerId: "a", cause: "vote" }] });
+    expect(result!.votes).toHaveLength(3);
+    expect(result!.finalPlayers).toHaveLength(3);
   });
 
-  it("clears night actions and votes", () => {
-    const hostId = uid();
-    const room = createRoom(hostId, "Host", "s1");
-    room.nightActions.set("x", { type: "no-action" });
-    room.votes.set("x", null);
-    resetGame(room.code, hostId);
-    expect(room.nightActions.size).toBe(0);
-    expect(room.votes.size).toBe(0);
+  it("finishes without the players who ran out of time", () => {
+    const room = voting();
+    store.submitVote(room, "a", "b");
+    store.finishVote(room);
+    expect(room.phase).toBe("result");
+    expect(room.votes.get("b")).toBeNull();
+  });
+
+  it("starts clean the next time", () => {
+    const room = voting();
+    store.finishVote(room);
+    expect(store.resetGame(room, "b").ok).toBe(false);
+    store.resetGame(room, "a");
+    expect(store.privateState(room, "a")).toEqual({
+      role: null, copied: null, teammates: null, hasSubmitted: false, report: null, artifact: null, hasVoted: false,
+    });
+    expect(room.selectedRoles).toHaveLength(6);
+    expect(store.startGame(room, "a").ok).toBe(true);
   });
 });

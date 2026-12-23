@@ -1,510 +1,339 @@
-import { describe, it, expect, beforeEach } from "vitest";
-import { resolveNightActions } from "../../src/server/game/resolver";
-import type { GameRoom, RoleType, NightAction } from "../../src/server/store/types";
+import { describe, expect, it } from "vitest";
+import { night } from "../helpers/night";
 
-// ─── Test room factory ─────────────────────────────────────────────────────────
+const to = (...players: string[]) => ({ players });
+const mid = (...centers: number[]) => ({ centers });
 
-function makeRoom(
-  playerRoles: Record<string, RoleType>,
-  centerCards: [RoleType, RoleType, RoleType] = ["Villager", "Villager", "Villager"],
-  actions: Record<string, NightAction> = {}
-): GameRoom {
-  const players = new Map(
-    Object.keys(playerRoles).map((id) => [
-      id,
-      { id, name: `Player_${id}`, socketId: `socket_${id}`, isConnected: true },
-    ])
-  );
-  const originalCards = new Map(Object.entries(playerRoles));
-  const playerCards = new Map(Object.entries(playerRoles));
-  const nightActions = new Map(Object.entries(actions));
-
-  // Fill no-action for players without explicit actions
-  for (const id of players.keys()) {
-    if (!nightActions.has(id)) {
-      nightActions.set(id, { type: "no-action" });
-    }
-  }
-
-  return {
-    code: "TEST1",
-    hostId: "p1",
-    players,
-    selectedRoles: [...Object.values(playerRoles), ...centerCards],
-    phase: "night-action",
-    originalCards,
-    playerCards,
-    centerCards,
-    alphaCenterCard: null,
-    shieldedPlayerId: null,
-    nightActions,
-    nightResults: new Map(),
-    doppelgangerState: null,
-    doppelgangerSubActionNeeded: false,
-    witchPeekedCard: null,
-    revealedPlayerIds: new Set(),
-    revealedCenterIndices: new Set(),
-    discussionEndTime: null,
-    discussionMinutes: 5,
-    assignedArtifacts: new Map(),
-    votes: new Map(),
-    eliminatedPlayerIds: [],
-    winners: [],
-    createdAt: Date.now(),
-  };
-}
-
-// ─── Tests ────────────────────────────────────────────────────────────────────
-
-describe("Seer", () => {
-  it("views a player's card", () => {
-    const room = makeRoom(
-      { p1: "Seer", p2: "Werewolf", p3: "Villager" },
-      ["Tanner", "Mason", "Robber"],
-      { p1: { type: "view-player", targetPlayerId: "p2" } }
-    );
-    const results = resolveNightActions(room);
-    const r = results.get("p1");
-    expect(r?.type).toBe("view");
-    if (r?.type === "view") {
-      expect(r.viewedCards[0]?.role).toBe("Werewolf");
-    }
+describe("night order", () => {
+  it("robber takes a card before the troublemaker moves it on", () => {
+    const n = night(["Robber", "Troublemaker", "Werewolf", "Villager"], { a: to("c"), b: to("a", "d") });
+    // Robber gets the wolf and sees it, then the troublemaker gives it to d
+    expect(n.saw("a")).toEqual(["a:Werewolf"]);
+    expect(n.cards).toEqual(["Villager", "Troublemaker", "Robber", "Werewolf"]);
   });
 
-  it("views two center cards", () => {
-    const room = makeRoom(
-      { p1: "Seer", p2: "Villager" },
-      ["Tanner", "Mason", "Robber"],
-      { p1: { type: "view-two-center", indices: [0, 2] } }
-    );
-    const results = resolveNightActions(room);
-    const r = results.get("p1");
-    expect(r?.type).toBe("view");
-    if (r?.type === "view") {
-      expect(r.viewedCards.map((c) => c.role)).toEqual(["Tanner", "Robber"]);
-    }
+  it("seer sees the card from before the robber stole it", () => {
+    const n = night(["Robber", "Seer", "Werewolf"], { a: to("c"), b: to("c") });
+    expect(n.saw("b")).toEqual(["c:Werewolf"]);
   });
 
-  it("returns shielded result when target is shielded", () => {
-    const room = makeRoom(
-      { p1: "Sentinel", p2: "Seer", p3: "Werewolf" },
-      ["Villager", "Villager", "Villager"],
+  it("the full chain: robber, witch, troublemaker, idiot, drunk, insomniac", () => {
+    const n = night(
+      ["Robber", "Witch", "Troublemaker", "VillageIdiot", "Drunk", "Insomniac"],
       {
-        p1: { type: "sentinel", targetPlayerId: "p3" },
-        p2: { type: "view-player", targetPlayerId: "p3" },
-      }
+        a: to("f"), // Robber<->Insomniac: a=Insomniac f=Robber
+        b: { players: ["f"], centers: [0] }, // f=Tanner, c0=Robber
+        c: to("a", "e"), // a=Drunk e=Insomniac
+        d: { direction: "left" }, // others shift a->b->c->e->f->a
+        e: mid(1), // e gives its card (Troublemaker) for the Hunter
+      },
+      { center: ["Tanner", "Hunter", "Villager"] }
     );
-    const results = resolveNightActions(room);
-    const r = results.get("p2");
-    expect(r?.type).toBe("shielded");
+    expect(n.cards).toEqual(["Tanner", "Drunk", "Witch", "VillageIdiot", "Hunter", "Insomniac"]);
+    expect(n.center).toEqual(["Robber", "Troublemaker", "Villager"]);
+    expect(n.saw("f")).toEqual(["f:Insomniac"]);
+    expect(n.told("f")).toEqual(["You looked at your own card / It hasn't changed."]);
+  });
+
+  it("doesn't depend on seating", () => {
+    const n = night(["Insomniac", "Drunk", "Troublemaker", "Robber"], {
+      b: mid(0), c: to("a", "b"), d: to("a"),
+    }, { center: ["Werewolf", "Villager", "Villager"] });
+    // Robber takes Insomniac; troublemaker swaps a(Robber) and b(Drunk); drunk swaps Robber for the wolf
+    expect(n.cards).toEqual(["Drunk", "Werewolf", "Troublemaker", "Insomniac"]);
+    expect(n.saw("a")).toEqual(["a:Drunk"]);
   });
 });
 
-describe("Robber", () => {
-  it("swaps own card with target and returns new role", () => {
-    const room = makeRoom(
-      { p1: "Robber", p2: "Werewolf", p3: "Villager" },
-      ["Tanner", "Villager", "Villager"],
-      { p1: { type: "rob", targetPlayerId: "p2" } }
-    );
-    const results = resolveNightActions(room);
-    const r = results.get("p1");
-    expect(r?.type).toBe("swap");
-    if (r?.type === "swap") {
-      expect(r.yourNewRole).toBe("Werewolf");
-    }
-    expect(room.playerCards.get("p1")).toBe("Werewolf");
-    expect(room.playerCards.get("p2")).toBe("Robber");
+describe("werewolves", () => {
+  it("aren't told their team again in the morning", () => {
+    const n = night(["Werewolf", "AlphaWolf", "DreamWolf", "MysticWolf", "Villager"], { b: to("e"), d: to("e") });
+    expect(n.told("a")).toEqual([]);
+    expect(n.told("b")).toEqual(["You gave E the extra Werewolf card / Their old card is in the center now."]);
+    expect(n.told("c")).toEqual([]);
+    expect(n.told("d")).toEqual(["You looked at E's card / It was the Werewolf."]);
   });
 
-  it("returns shielded when target is shielded", () => {
-    const room = makeRoom(
-      { p1: "Sentinel", p2: "Robber", p3: "Werewolf" },
-      ["Villager", "Villager", "Villager"],
-      {
-        p1: { type: "sentinel", targetPlayerId: "p3" },
-        p2: { type: "rob", targetPlayerId: "p3" },
-      }
-    );
-    const results = resolveNightActions(room);
-    expect(results.get("p2")?.type).toBe("shielded");
-    // Card should NOT have been robbed
-    expect(room.playerCards.get("p2")).toBe("Robber");
+  it("a lone wolf gets to see the center", () => {
+    const lone = night(["Werewolf", "Villager", "Villager"], { a: mid(1) }, { center: ["Seer", "Tanner", "Mason"] });
+    expect(lone.saw("a")).toEqual(["1:Tanner"]);
   });
 
-  it("no-action when skipped", () => {
-    const room = makeRoom({ p1: "Robber" }, ["Villager", "Villager", "Villager"]);
-    const results = resolveNightActions(room);
-    expect(results.get("p1")?.type).toBe("no-action");
+  it("alpha gives out the extra werewolf, and looks at the center if alone", () => {
+    const n = night(["AlphaWolf", "Villager", "Seer"], { a: to("c") });
+    expect(n.cards).toEqual(["AlphaWolf", "Villager", "Werewolf"]);
+    expect(n.center[3]).toBe("Seer");
+    const both = night(["AlphaWolf", "Villager", "Seer"], { a: { players: ["c"], centers: [0] } });
+    expect(both.cards).toEqual(["AlphaWolf", "Villager", "Werewolf"]);
+    expect(both.saw("a")).toEqual(["0:Villager"]);
+  });
+
+  it("the squire sees the wolves' current cards", () => {
+    const n = night(["Minion", "Werewolf", "Squire", "Robber"], { d: to("b") });
+    expect(n.told("a")).toEqual([]);
+    expect(n.saw("c")).toEqual(["b:Robber"]);
   });
 });
 
-describe("Troublemaker", () => {
-  it("swaps two other players' cards", () => {
-    const room = makeRoom(
-      { p1: "Troublemaker", p2: "Werewolf", p3: "Tanner" },
-      ["Villager", "Villager", "Villager"],
-      { p1: { type: "swap-players", playerA: "p2", playerB: "p3" } }
-    );
-    resolveNightActions(room);
-    expect(room.playerCards.get("p2")).toBe("Tanner");
-    expect(room.playerCards.get("p3")).toBe("Werewolf");
+describe("village lookers", () => {
+  it("seer looks at a player or two center cards", () => {
+    const center = ["Tanner", "Drunk", "Mason"] as const;
+    expect(night(["Seer", "Werewolf", "Villager"], { a: to("b") }).saw("a")).toEqual(["b:Werewolf"]);
+    expect(night(["Seer", "Werewolf", "Villager"], { a: mid(0, 2) }, { center: [...center] }).saw("a")).toEqual([
+      "0:Tanner", "2:Mason",
+    ]);
   });
 
-  it("returns shielded when one target is shielded", () => {
-    const room = makeRoom(
-      { p1: "Sentinel", p2: "Troublemaker", p3: "Werewolf", p4: "Tanner" },
-      ["Villager", "Villager", "Villager"],
-      {
-        p1: { type: "sentinel", targetPlayerId: "p3" },
-        p2: { type: "swap-players", playerA: "p3", playerB: "p4" },
-      }
-    );
-    const results = resolveNightActions(room);
-    expect(results.get("p2")?.type).toBe("shielded");
-    expect(room.playerCards.get("p3")).toBe("Werewolf");
-    expect(room.playerCards.get("p4")).toBe("Tanner");
-  });
-});
-
-describe("Drunk", () => {
-  it("swaps own card with center (blind — result has no role)", () => {
-    const room = makeRoom(
-      { p1: "Drunk" },
-      ["Werewolf", "Villager", "Villager"],
-      { p1: { type: "drunk", centerIndex: 0 } }
-    );
-    const results = resolveNightActions(room);
-    const r = results.get("p1");
-    // Drunk gets a swap result but doesn't know what it is
-    expect(r?.type).toBe("swap");
-    if (r?.type === "swap") {
-      expect(r.yourNewRole).toBeNull();
-    }
-    expect(room.playerCards.get("p1")).toBe("Werewolf");
-    expect(room.centerCards[0]).toBe("Drunk");
-  });
-});
-
-describe("Insomniac", () => {
-  it("sees own final card (unchanged)", () => {
-    const room = makeRoom({ p1: "Insomniac" });
-    const results = resolveNightActions(room);
-    const r = results.get("p1");
-    expect(r?.type).toBe("view");
-    if (r?.type === "view") {
-      expect(r.viewedCards[0]?.role).toBe("Insomniac");
-    }
+  it("apprentice seer and psychic look at one center card", () => {
+    const n = night(["ApprenticeSeer", "Psychic", "Villager"], { a: mid(0), b: mid(2) }, { center: ["Tanner", "Drunk", "Mason"] });
+    expect(n.saw("a")).toEqual(["0:Tanner"]);
+    expect(n.saw("b")).toEqual(["2:Mason"]);
   });
 
-  it("sees own final card after being robbed", () => {
-    const room = makeRoom(
-      { p1: "Robber", p2: "Insomniac" },
-      ["Villager", "Villager", "Villager"],
-      { p1: { type: "rob", targetPlayerId: "p2" } }
-    );
-    const results = resolveNightActions(room);
-    const r = results.get("p2");
-    expect(r?.type).toBe("view");
-    if (r?.type === "view") {
-      // Insomniac was robbed, now holds Robber's card
-      expect(r.viewedCards[0]?.role).toBe("Robber");
-    }
+  it("P.I. stops at a werewolf and becomes one", () => {
+    const n = night(["ParanormalInvestigator", "DreamWolf", "Seer"], { a: to("b", "c") });
+    expect(n.saw("a")).toEqual(["b:DreamWolf"]);
+    expect(n.counts("a")).toBe("Werewolf");
+    expect(n.cards[0]).toBe("ParanormalInvestigator");
+  });
+
+  it("P.I. keeps looking after a villager, and can become the Tanner", () => {
+    const n = night(["ParanormalInvestigator", "Villager", "Tanner"], { a: to("b", "c") });
+    expect(n.saw("a")).toEqual(["b:Villager", "c:Tanner"]);
+    expect(n.counts("a")).toBe("Tanner");
+  });
+
+  it("a converted P.I. card stays converted when it moves", () => {
+    const n = night(["ParanormalInvestigator", "Werewolf", "Robber"], { a: to("b"), c: to("a") });
+    expect(n.saw("c")).toEqual(["c:ParanormalInvestigator"]);
+    expect(n.counts("c")).toBe("Werewolf");
+    expect(n.counts("a")).toBe("Robber");
+  });
+
+  it("a P.I. whose card was already swapped still converts their own card, not the new one", () => {
+    const n = night(["ParanormalInvestigator", "AlphaWolf", "Tanner"], { a: to("c"), b: to("a") });
+    expect(n.cards[0]).toBe("Werewolf");
+    expect(n.counts("a")).toBe("Werewolf");
+    expect(n.centerCards[3]).toMatchObject({ role: "ParanormalInvestigator", as: "Tanner" });
+  });
+
+  it("beholder and apprentice tanner see who they should", () => {
+    const n = night(["Mason", "Mason", "Beholder", "Seer", "ApprenticeTanner", "Tanner"]);
+    expect(n.told("a")).toEqual([]);
+    expect(n.saw("c")).toEqual(["d:Seer"]);
+    expect(n.people("e")).toEqual(["f"]);
+  });
+
+  it("aura seer senses only what happened before her", () => {
+    const n = night(["AuraSeer", "Seer", "Robber", "Drunk", "Insomniac", "Werewolf", "Villager"], {
+      b: to("g"), c: to("g"), d: mid(0),
+    });
+    expect(n.people("a")).toEqual(["b", "c"]);
+  });
+
+  it("empath and mortician see their neighbours' cards at the end of the night", () => {
+    const n = night(["Empath", "Villager", "Werewolf", "Troublemaker"], { d: to("b", "c") });
+    expect(n.saw("a").sort()).toEqual(["b:Werewolf", "d:Troublemaker"]);
+    const m = night(["Mortician", "Villager", "Werewolf", "Troublemaker"], { a: to("b"), d: to("b", "c") });
+    expect(m.saw("a")).toEqual(["b:Werewolf"]);
+  });
+
+  it("the thing leaves a clue for the player it tapped", () => {
+    const n = night(["TheThing", "Villager", "Werewolf"], { a: to("b") });
+    expect(n.told("b")).toEqual(["Something tapped you in the night"]);
+    expect(n.told("c")).toEqual([]);
   });
 });
 
-describe("Witch", () => {
-  it("swaps a center card to a player", () => {
-    const room = makeRoom(
-      { p1: "Witch", p2: "Villager" },
-      ["Werewolf", "Tanner", "Mason"],
-      { p1: { type: "witch", centerIndex: 0, giveToPlayerId: "p2" } }
-    );
-    resolveNightActions(room);
-    expect(room.playerCards.get("p2")).toBe("Werewolf");
-    expect(room.centerCards[0]).toBe("Villager");
+describe("village movers", () => {
+  it("robber sees the new card, and skipping changes nothing", () => {
+    expect(night(["Robber", "Seer", "Werewolf"], { a: to("b") }).cards).toEqual(["Seer", "Robber", "Werewolf"]);
+    expect(night(["Robber", "Seer", "Werewolf"]).cards).toEqual(["Robber", "Seer", "Werewolf"]);
   });
 
-  it("witch can give card to themselves", () => {
-    const room = makeRoom(
-      { p1: "Witch" },
-      ["Werewolf", "Villager", "Villager"],
-      { p1: { type: "witch", centerIndex: 0, giveToPlayerId: "p1" } }
-    );
-    resolveNightActions(room);
-    expect(room.playerCards.get("p1")).toBe("Werewolf");
-  });
-});
-
-describe("Village Idiot", () => {
-  it("rotates left", () => {
-    const room = makeRoom(
-      { p1: "VillageIdiot", p2: "Werewolf", p3: "Tanner", p4: "Villager" },
-      ["Villager", "Villager", "Villager"],
-      { p1: { type: "village-idiot", direction: "left" } }
-    );
-    // Before: p2=Werewolf, p3=Tanner, p4=Villager
-    resolveNightActions(room);
-    // After left rotation: p2=Tanner, p3=Villager, p4=Werewolf
-    expect(room.playerCards.get("p2")).toBe("Tanner");
-    expect(room.playerCards.get("p3")).toBe("Villager");
-    expect(room.playerCards.get("p4")).toBe("Werewolf");
+  it("troublemaker and drunk aren't told what moved", () => {
+    const n = night(["Troublemaker", "Drunk", "Werewolf"], { a: to("b", "c"), b: mid(0) }, { center: ["Tanner", "Villager", "Villager"] });
+    expect(n.cards).toEqual(["Troublemaker", "Tanner", "Drunk"]);
+    expect(n.center[0]).toBe("Werewolf");
+    expect(n.saw("a")).toEqual([]);
+    expect(n.saw("b")).toEqual([]);
+    expect(JSON.stringify(n.reports.get("b"))).not.toContain("Tanner");
   });
 
-  it("rotates right", () => {
-    const room = makeRoom(
-      { p1: "VillageIdiot", p2: "Werewolf", p3: "Tanner", p4: "Villager" },
-      ["Villager", "Villager", "Villager"],
-      { p1: { type: "village-idiot", direction: "right" } }
-    );
-    resolveNightActions(room);
-    // After right rotation: p2=Villager, p3=Werewolf, p4=Tanner
-    expect(room.playerCards.get("p2")).toBe("Villager");
-    expect(room.playerCards.get("p3")).toBe("Werewolf");
-    expect(room.playerCards.get("p4")).toBe("Tanner");
+  it("witch sees a center card and gives it away, or keeps it", () => {
+    const center = ["Tanner", "Villager", "Villager"] as const;
+    const n = night(["Witch", "Seer", "Werewolf"], { a: { players: ["b"], centers: [0] } }, { center: [...center] });
+    expect(n.cards[1]).toBe("Tanner");
+    expect(n.center[0]).toBe("Seer");
+    expect(n.saw("a")).toEqual(["b:Tanner"]);
+    const self = night(["Witch", "Seer", "Werewolf"], { a: { players: ["a"], centers: [0] } }, { center: [...center] });
+    expect(self.cards[0]).toBe("Tanner");
   });
 
-  it("rotation skips shielded player", () => {
-    const room = makeRoom(
-      { p1: "Sentinel", p2: "VillageIdiot", p3: "Werewolf", p4: "Tanner", p5: "Hunter" },
-      ["Villager", "Villager", "Villager"],
-      {
-        p1: { type: "sentinel", targetPlayerId: "p3" },
-        p2: { type: "village-idiot", direction: "left" },
-      }
-    );
-    resolveNightActions(room);
-    // p3 is shielded, so rotatable = [p1, p4, p5] = [Sentinel, Tanner, Hunter]
-    // left rotation: [Tanner, Hunter, Sentinel]
-    expect(room.playerCards.get("p3")).toBe("Werewolf"); // unchanged (shielded)
-    expect(room.playerCards.get("p1")).toBe("Tanner");
-    expect(room.playerCards.get("p4")).toBe("Hunter");
-    expect(room.playerCards.get("p5")).toBe("Sentinel");
+  it("village idiot shifts everybody else, either way", () => {
+    const deal = ["VillageIdiot", "Seer", "Werewolf", "Tanner"] as const;
+    expect(night([...deal], { a: { direction: "left" } }).cards).toEqual(["VillageIdiot", "Tanner", "Seer", "Werewolf"]);
+    expect(night([...deal], { a: { direction: "right" } }).cards).toEqual(["VillageIdiot", "Werewolf", "Tanner", "Seer"]);
+  });
+
+  it("rascal does nothing, swaps two or rotates three", () => {
+    const deal = ["Rascal", "Seer", "Werewolf", "Tanner"] as const;
+    const seq = (...v: number[]) => () => v.shift() ?? 0;
+    expect(night([...deal], {}, { rng: seq(0) }).cards).toEqual([...deal]);
+    expect(night([...deal], {}, { rng: seq(0.3) }).cards).toEqual(["Rascal", "Werewolf", "Seer", "Tanner"]);
+    expect(night([...deal], {}, { rng: seq(0.9) }).cards).toEqual(["Rascal", "Tanner", "Seer", "Werewolf"]);
   });
 });
 
-describe("Paranormal Investigator", () => {
-  it("stops at first werewolf and becomes werewolf", () => {
-    const room = makeRoom(
-      { p1: "ParanormalInvestigator", p2: "Werewolf", p3: "Villager" },
-      ["Villager", "Villager", "Villager"],
-      { p1: { type: "pi", targetPlayerIds: ["p2", "p3"] } }
+describe("shields", () => {
+  it("stop looking, moving and artifacts", () => {
+    const n = night(
+      ["Sentinel", "Villager", "Seer", "Robber", "Troublemaker", "Revealer", "Curator", "AlphaWolf"],
+      { a: to("b"), c: to("b"), d: to("b"), e: to("b", "c"), f: to("b"), g: to("b"), h: to("b") }
     );
-    resolveNightActions(room);
-    expect(room.playerCards.get("p1")).toBe("Werewolf");
-  });
-
-  it("becomes tanner if sees tanner", () => {
-    const room = makeRoom(
-      { p1: "ParanormalInvestigator", p2: "Tanner", p3: "Villager" },
-      ["Villager", "Villager", "Villager"],
-      { p1: { type: "pi", targetPlayerIds: ["p2"] } }
-    );
-    resolveNightActions(room);
-    expect(room.playerCards.get("p1")).toBe("Tanner");
-  });
-
-  it("stays as PI (villager-role) when sees two villagers", () => {
-    const room = makeRoom(
-      { p1: "ParanormalInvestigator", p2: "Villager", p3: "Mason" },
-      ["Villager", "Villager", "Villager"],
-      { p1: { type: "pi", targetPlayerIds: ["p2", "p3"] } }
-    );
-    resolveNightActions(room);
-    expect(room.playerCards.get("p1")).toBe("ParanormalInvestigator");
-  });
-});
-
-describe("Revealer", () => {
-  it("reveals non-wolf/tanner — card stays face up", () => {
-    const room = makeRoom(
-      { p1: "Revealer", p2: "Villager" },
-      ["Villager", "Villager", "Villager"],
-      { p1: { type: "revealer", targetPlayerId: "p2" } }
-    );
-    resolveNightActions(room);
-    expect(room.revealedPlayerIds.has("p2")).toBe(true);
-  });
-
-  it("reveals werewolf — flips back (not added to revealed)", () => {
-    const room = makeRoom(
-      { p1: "Revealer", p2: "Werewolf" },
-      ["Villager", "Villager", "Villager"],
-      { p1: { type: "revealer", targetPlayerId: "p2" } }
-    );
-    const results = resolveNightActions(room);
-    expect(room.revealedPlayerIds.has("p2")).toBe(false);
-    const r = results.get("p1");
-    if (r?.type === "reveal") expect(r.flippedBack).toBe(true);
-  });
-});
-
-describe("Alpha Wolf", () => {
-  it("swaps alpha-center-wolf into a player", () => {
-    const room = makeRoom(
-      { p1: "AlphaWolf", p2: "Villager" },
-      ["Tanner", "Villager", "Villager"],
-      { p1: { type: "alpha-wolf", targetPlayerId: "p2" } }
-    );
-    room.alphaCenterCard = "Werewolf";
-    resolveNightActions(room);
-    expect(room.playerCards.get("p2")).toBe("Werewolf");
-  });
-});
-
-describe("Mystic Wolf", () => {
-  it("sees fellow wolves and views one player", () => {
-    const room = makeRoom(
-      { p1: "MysticWolf", p2: "Werewolf", p3: "Villager" },
-      ["Villager", "Villager", "Villager"],
-      { p1: { type: "view-player", targetPlayerId: "p3" } }
-    );
-    const results = resolveNightActions(room);
-    const r = results.get("p1");
-    expect(r?.type).toBe("view");
-    if (r?.type === "view") {
-      const roles = r.viewedCards.map((c) => c.role);
-      expect(roles).toContain("Villager"); // p3's card
-    }
-  });
-});
-
-describe("Minion", () => {
-  it("sees all werewolves", () => {
-    const room = makeRoom(
-      { p1: "Minion", p2: "Werewolf", p3: "Villager" },
-      ["Villager", "Villager", "Villager"]
-    );
-    const results = resolveNightActions(room);
-    const r = results.get("p1");
-    expect(r?.type).toBe("view");
-    if (r?.type === "view") {
-      expect(r.viewedCards.some((c) => c.role === "Werewolf")).toBe(true);
-    }
-  });
-});
-
-describe("Mason", () => {
-  it("sees the other mason", () => {
-    const room = makeRoom(
-      { p1: "Mason", p2: "Mason", p3: "Villager" },
-      ["Villager", "Villager", "Villager"]
-    );
-    const results = resolveNightActions(room);
-    const r1 = results.get("p1");
-    expect(r1?.type).toBe("view");
-    if (r1?.type === "view") {
-      expect(r1.viewedCards[0]?.role).toBe("Mason");
+    expect(n.cards[1]).toBe("Villager");
+    expect(n.cards).toEqual(["Sentinel", "Villager", "Seer", "Robber", "Troublemaker", "Revealer", "Curator", "AlphaWolf"]);
+    expect(n.saw("c")).toEqual([]);
+    expect(n.revealedPlayerIds.size).toBe(0);
+    expect(n.artifacts.size).toBe(0);
+    for (const id of "cdefgh") {
+      expect(n.told(id)).toHaveLength(1);
+      expect(n.told(id)[0]).toMatch(/^You tried to .* \/ B's card is shielded, so nothing happened\.$/);
     }
   });
 
-  it("sees no other mason when other is in center", () => {
-    const room = makeRoom(
-      { p1: "Mason", p2: "Villager" },
-      ["Mason", "Villager", "Villager"]
-    );
-    const results = resolveNightActions(room);
-    const r = results.get("p1");
-    expect(r?.type).toBe("view");
-    if (r?.type === "view") {
-      expect(r.viewedCards[0]?.label).toContain("center");
-    }
+  it("stop the owner too", () => {
+    expect(night(["Sentinel", "Robber", "Seer"], { a: to("b"), b: to("c") }).cards).toEqual(["Sentinel", "Robber", "Seer"]);
+    expect(night(["Sentinel", "Drunk", "Seer"], { a: to("b"), b: mid(0) }).cards).toEqual(["Sentinel", "Drunk", "Seer"]);
+    expect(night(["Sentinel", "Insomniac", "Seer"], { a: to("b") }).saw("b")).toEqual([]);
+  });
+
+  it("make the village idiot skip over that seat", () => {
+    const n = night(["VillageIdiot", "Seer", "Sentinel", "Tanner"], { a: { direction: "left" }, c: to("b") });
+    expect(n.cards).toEqual(["VillageIdiot", "Seer", "Tanner", "Sentinel"]);
+  });
+
+  it("don't stop the witch from looking at the center", () => {
+    const n = night(["Sentinel", "Witch", "Seer"], { a: to("c"), b: { players: ["c"], centers: [0] } }, { center: ["Tanner", "Villager", "Villager"] });
+    expect(n.saw("b")).toEqual(["0:Tanner"]);
+    expect(n.cards[2]).toBe("Seer");
+  });
+
+  it("two shields can be out at once", () => {
+    const n = night(["Doppelganger", "Sentinel", "Villager", "Seer"], { a: to("c"), b: to("d") }, { copy: "b" });
+    expect([...n.shieldedPlayerIds].sort()).toEqual(["c", "d"]);
   });
 });
 
-describe("Lone Werewolf", () => {
-  it("views center card 1 when alone", () => {
-    const room = makeRoom(
-      { p1: "Werewolf", p2: "Villager" },
-      ["Tanner", "Mason", "Seer"]
-    );
-    const results = resolveNightActions(room);
-    const r = results.get("p1");
-    expect(r?.type).toBe("view");
-    if (r?.type === "view") {
-      expect(r.viewedCards[0]?.role).toBe("Tanner");
-    }
+describe("face-up cards and artifacts", () => {
+  it("revealer hides werewolves and tanners again", () => {
+    expect([...night(["Revealer", "Seer", "Werewolf"], { a: to("b") }).revealedPlayerIds]).toEqual(["b"]);
+    const wolf = night(["Revealer", "Seer", "Werewolf"], { a: to("c") });
+    expect(wolf.revealedPlayerIds.size).toBe(0);
+    expect(wolf.saw("a")).toEqual(["c:Werewolf"]);
+  });
+
+  it("exposer turns over up to three center cards", () => {
+    expect([...night(["Exposer", "Seer", "Werewolf"], { a: mid(0, 1, 2) }).revealedCenterIndices]).toEqual([0, 1, 2]);
+  });
+
+  it("curator gives something, and never says what", () => {
+    const n = night(["Curator", "Seer", "Werewolf"], { a: to("b") }, { artifactPool: ["ClawOfWerewolf"] });
+    expect(n.artifacts.get("b")).toBe("ClawOfWerewolf");
+    expect(JSON.stringify(n.reports.get("a"))).not.toContain("Claw");
+    expect(n.lines("b").join()).not.toContain("artifact");
   });
 });
 
-describe("Doppelganger", () => {
-  it("copies Seer and views a player", () => {
-    const room = makeRoom(
-      { p1: "Doppelganger", p2: "Villager", p3: "Werewolf" },
-      ["Tanner", "Mason", "Robber"],
-      { p1: { type: "view-player", targetPlayerId: "p3" } }
-    );
-    room.doppelgangerState = { viewedRole: "Seer", viewedPlayerId: "p3" };
-    // Sub-action: view a player as Seer
-    room.nightActions.set("p1", { type: "view-player", targetPlayerId: "p2" });
-
-    const results = resolveNightActions(room);
-    const r = results.get("p1");
-    expect(r?.type).toBe("view");
-    if (r?.type === "view") {
-      expect(r.viewedCards[0]?.role).toBe("Villager");
-    }
-    expect(room.playerCards.get("p1")).toBe("Seer");
+describe("aliens", () => {
+  it("groob and zerb learn who their rival is", () => {
+    const n = night(["Alien", "Alien", "SyntheticAlien", "Groob", "Zerb", "Villager"]);
+    expect(n.told("d")).toEqual(["You looked for Zerb / E was dealt it."]);
+    expect(n.told("e")).toEqual(["You looked for Groob / D was dealt it."]);
   });
 
-  it("copies Robber and robs a player", () => {
-    const room = makeRoom(
-      { p1: "Doppelganger", p2: "Werewolf", p3: "Villager" },
-      ["Tanner", "Mason", "Seer"],
-      { p1: { type: "rob", targetPlayerId: "p2" } }
-    );
-    room.doppelgangerState = { viewedRole: "Robber", viewedPlayerId: "p3" };
-
-    resolveNightActions(room);
-    expect(room.playerCards.get("p1")).toBe("Werewolf");
-    expect(room.playerCards.get("p2")).toBe("Robber");
+  it("a lone alien sees a center card", () => {
+    expect(night(["Alien", "Villager", "Villager"], { a: mid(0) }).saw("a")).toEqual(["0:Villager"]);
   });
 
-  it("copies Villager — no sub-action, resolves as Villager", () => {
-    const room = makeRoom(
-      { p1: "Doppelganger", p2: "Villager" },
-      ["Tanner", "Mason", "Seer"]
-    );
-    room.doppelgangerState = { viewedRole: "Villager", viewedPlayerId: "p2" };
+  it("oracle, cow and leader learn about aliens but not which kind", () => {
+    const n = night(["Oracle", "Cow", "SyntheticAlien", "Leader", "Alien"], { a: to("c") });
+    expect(n.told("a")).toEqual(["You asked if C was dealt an alien / The answer is yes."]);
+    expect(n.told("b")).toEqual(["You checked for aliens next to you / At least one neighbour was dealt an alien."]);
+    expect(n.people("d")).toEqual(["c", "e"]);
+    for (const id of "abd") expect(JSON.stringify(n.reports.get(id))).not.toContain("Synthetic");
+    expect(night(["Cow", "Villager", "Alien", "Villager"]).told("a")).toEqual(["You checked for aliens next to you / No neighbour was dealt an alien."]);
+  });
 
-    const results = resolveNightActions(room);
-    expect(room.playerCards.get("p1")).toBe("Villager");
-    const r = results.get("p1");
-    // Should result in a "view" with the Villager role label
-    expect(r?.type).toBe("view");
+  it("body snatcher makes both cards aliens, wherever they end up", () => {
+    const n = night(["BodySnatcher", "Seer", "Robber", "Werewolf"], { a: to("b"), c: to("a") });
+    expect(n.saw("a")).toEqual(["a:Seer"]);
+    expect(n.counts("c")).toBe("Alien");
+    expect(n.counts("b")).toBe("BodySnatcher");
+    expect(n.counts("a")).toBe("Robber");
+  });
+
+  it("the other aliens don't hear about the body snatcher's pick", () => {
+    const n = night(["BodySnatcher", "Alien", "Seer", "Robber"], { a: to("c"), d: to("b") });
+    expect(n.told("a")[0]).toMatch(/^You snatched C.s card/);
+    expect(n.told("b")).toEqual([]);
   });
 });
 
-describe("Wake order sorting", () => {
-  it("Sentinel shielding happens before Seer views", () => {
-    const room = makeRoom(
-      { p1: "Sentinel", p2: "Seer", p3: "Werewolf" },
-      ["Villager", "Villager", "Villager"],
-      {
-        p1: { type: "sentinel", targetPlayerId: "p3" },
-        p2: { type: "view-player", targetPlayerId: "p3" },
-      }
-    );
-    const results = resolveNightActions(room);
-    // Sentinel (0) < Seer (5), so shield is applied first, Seer sees shielded
-    expect(results.get("p2")?.type).toBe("shielded");
+describe("doppelganger", () => {
+  it("acts straight away as the copied robber, before the real one", () => {
+    const n = night(["Doppelganger", "Robber", "Werewolf", "Seer"], { a: to("c"), b: to("c") }, { copy: "b" });
+    // Copy robs the wolf, then the robber robs c, who now holds the Doppelganger card
+    expect(n.cards).toEqual(["Werewolf", "Doppelganger", "Robber", "Seer"]);
+    expect(n.counts("b")).toBe("Robber");
+    expect(n.saw("a")).toEqual(["b:Robber", "a:Werewolf"]);
   });
 
-  it("Robber (6) swaps before Troublemaker (7) swaps", () => {
-    const room = makeRoom(
-      { p1: "Robber", p2: "Troublemaker", p3: "Werewolf", p4: "Tanner" },
-      ["Villager", "Villager", "Villager"],
-      {
-        // Robber takes p3's Werewolf card
-        p1: { type: "rob", targetPlayerId: "p3" },
-        // Troublemaker swaps p1 and p3 (p1 now has Werewolf from rob, p3 has Robber)
-        p2: { type: "swap-players", playerA: "p1", playerB: "p3" },
-      }
-    );
-    resolveNightActions(room);
-    // After robber: p1=Werewolf, p3=Robber
-    // After troublemaker: p1=Robber, p3=Werewolf
-    expect(room.playerCards.get("p1")).toBe("Robber");
-    expect(room.playerCards.get("p3")).toBe("Werewolf");
+  it("joins the werewolves, who never hear about it", () => {
+    const n = night(["Doppelganger", "Werewolf", "Villager"], { b: mid(0) }, { copy: "b" });
+    expect(n.people("b")).toEqual([]);
+    expect(n.people("a")).toEqual(["b"]);
+    expect(n.saw("b")).toEqual(["0:Villager"]);
+    expect(n.counts("a")).toBe("Werewolf");
+  });
+
+  it("joins masons, and neither they nor the minion hear about it", () => {
+    expect(night(["Doppelganger", "Mason", "Villager"], {}, { copy: "b" }).people("b")).toEqual([]);
+    expect(night(["Doppelganger", "DreamWolf", "Minion"], {}, { copy: "b" }).people("c")).toEqual([]);
+  });
+
+  it("copied insomniac checks after everything has moved", () => {
+    const n = night(["Doppelganger", "Insomniac", "Troublemaker", "Werewolf"], { c: to("a", "d") }, { copy: "b" });
+    expect(n.saw("a")).toEqual(["b:Insomniac", "a:Werewolf"]);
+  });
+
+  it("copied alpha and real alpha both use the extra card", () => {
+    const n = night(["Doppelganger", "AlphaWolf", "Seer", "Tanner"], { a: to("c"), b: to("d") }, { copy: "b" });
+    expect(n.cards).toEqual(["Doppelganger", "AlphaWolf", "Werewolf", "Seer"]);
+    expect(n.center[3]).toBe("Tanner");
+  });
+
+  it("copied P.I. can turn too", () => {
+    const n = night(["Doppelganger", "ParanormalInvestigator", "Werewolf"], { a: to("c") }, { copy: "b" });
+    expect(n.counts("a")).toBe("Werewolf");
+  });
+
+  it("whoever ends up with the card is what the doppelganger copied", () => {
+    const n = night(["Doppelganger", "Tanner", "Robber"], { c: to("a") }, { copy: "b" });
+    expect(n.counts("c")).toBe("Tanner");
+    expect(n.lines("c").join()).not.toContain("Tanner");
+  });
+});
+
+describe("the public log", () => {
+  it("covers every actor in order, with moves", () => {
+    const n = night(["Robber", "Seer", "Werewolf"], { a: to("c"), b: to("c") });
+    expect(n.nightLog.map((e) => e.actorId)).toEqual(["c", "b", "a"]);
+    expect(n.nightLog[2]!.moves).toHaveLength(2);
+    expect(n.nightLog[2]!.text).toBe("A robbed C and got the Werewolf");
+  });
+
+  it("gives sleepers something to read", () => {
+    expect(night(["Villager", "Seer", "DreamWolf"]).lines("a")).toEqual(["You started as the Villager / You slept all night."]);
   });
 });

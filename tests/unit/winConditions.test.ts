@@ -1,212 +1,173 @@
-import { describe, it, expect } from "vitest";
-import { resolveEliminations, evaluateWinners } from "../../src/server/game/winConditions";
-import type { GameRoom, RoleType } from "../../src/server/store/types";
+import { describe, expect, it } from "vitest";
+import { countVotes, finalRoles, judge } from "~/server/game/winConditions";
+import type { ArtifactType, RoleType } from "~/server/store/types";
+import { LETTERS } from "../helpers/night";
 
-function makeRoom(
-  playerRoles: Record<string, RoleType>,
-  centerCards: [RoleType, RoleType, RoleType] = ["Villager", "Villager", "Villager"],
-  votes: Record<string, string | null> = {},
-  artifacts: Record<string, "ClawOfWerewolf" | "BrandOfVillager" | "ShroudOfShame" | "Shield" | "MarkOfNothing"> = {}
-): GameRoom {
-  const players = new Map(
-    Object.keys(playerRoles).map((id) => [
-      id,
-      { id, name: `Player_${id}`, socketId: `socket_${id}`, isConnected: true },
-    ])
-  );
-  const playerCards = new Map(Object.entries(playerRoles));
-  const originalCards = new Map(Object.entries(playerRoles));
-  const votesMap = new Map(Object.entries(votes));
-  const assignedArtifacts = new Map(Object.entries(artifacts));
-
+/** `votes` is one letter per player: "bba" means a→b, b→b… and "-" is no vote. */
+function game(roles: RoleType[], votes: string, artifacts: Record<string, ArtifactType> = {}) {
+  const seats = LETTERS.slice(0, roles.length);
+  const input = {
+    seats,
+    playerCards: new Map(seats.map((id, i) => [id, { id: i, role: roles[i]! }])),
+    artifacts: new Map(Object.entries(artifacts)),
+    votes: new Map(seats.map((id, i) => [id, votes[i] === "-" ? null : votes[i]!])),
+  };
+  const final = finalRoles(input);
+  const dead = countVotes(input, final);
+  const result = judge(input, dead, final);
   return {
-    code: "TEST1",
-    hostId: "p1",
-    players,
-    selectedRoles: [...Object.values(playerRoles), ...centerCards],
-    phase: "vote",
-    originalCards,
-    playerCards,
-    centerCards,
-    alphaCenterCard: null,
-    shieldedPlayerId: null,
-    nightActions: new Map(),
-    nightResults: new Map(),
-    doppelgangerState: null,
-    doppelgangerSubActionNeeded: false,
-    witchPeekedCard: null,
-    revealedPlayerIds: new Set(),
-    revealedCenterIndices: new Set(),
-    discussionEndTime: null,
-    discussionMinutes: 5,
-    assignedArtifacts,
-    votes: votesMap,
-    eliminatedPlayerIds: [],
-    winners: [],
-    createdAt: Date.now(),
+    dead: dead.map((d) => d.playerId).join(""),
+    winners: result.outcomes.filter((o) => o.won).map((o) => o.playerId).join(""),
+    ...result,
   };
 }
 
-describe("resolveEliminations", () => {
-  it("eliminates the most-voted player", () => {
-    const room = makeRoom(
-      { p1: "Villager", p2: "Werewolf", p3: "Villager" },
-      ["Villager", "Villager", "Villager"],
-      { p1: "p2", p2: "p2", p3: "p3" }
-    );
-    const eliminated = resolveEliminations(room);
-    expect(eliminated).toContain("p2");
-    expect(eliminated).not.toContain("p3");
+describe("counting votes", () => {
+  it("most votes dies, ties all die, one vote each and nobody dies", () => {
+    expect(game(["Werewolf", "Seer", "Villager"], "baa").dead).toBe("a");
+    expect(game(["Werewolf", "Seer", "Villager", "Drunk"], "baab").dead).toBe("ab");
+    expect(game(["Werewolf", "Seer", "Villager"], "bca").dead).toBe("");
+    expect(game(["Werewolf", "Seer", "Villager"], "---").dead).toBe("");
   });
 
-  it("eliminates nobody when all votes tie at 1", () => {
-    const room = makeRoom(
-      { p1: "Villager", p2: "Werewolf", p3: "Villager" },
-      ["Villager", "Villager", "Villager"],
-      { p1: "p2", p2: "p3", p3: "p1" }
-    );
-    const eliminated = resolveEliminations(room);
-    expect(eliminated).toHaveLength(0);
+  it("hunter takes their pick along, and hunters chain", () => {
+    expect(game(["Hunter", "Werewolf", "Villager"], "baa").dead).toBe("ab");
+    const chain = game(["Hunter", "Villager", "Seer", "Villager"], "bdaa", { b: "BowOfHunter" });
+    expect(chain.dead).toBe("abd");
   });
 
-  it("eliminates all tied max-vote players (>1 votes each)", () => {
-    const room = makeRoom(
-      { p1: "Villager", p2: "Werewolf", p3: "Villager", p4: "Tanner" },
-      ["Villager", "Villager", "Villager"],
-      { p1: "p2", p2: "p2", p3: "p4", p4: "p4" }
-    );
-    const eliminated = resolveEliminations(room);
-    expect(eliminated).toContain("p2");
-    expect(eliminated).toContain("p4");
+  it("votes on a prince don't count, so the next in line dies", () => {
+    expect(game(["Prince", "Werewolf", "Villager"], "baa").dead).toBe("");
+    expect(game(["Prince", "Werewolf", "Villager", "Seer", "Drunk"], "baaab").dead).toBe("b");
   });
 
-  it("Shield artifact: redirects to second-highest when sole most-voted is shielded", () => {
-    const room = makeRoom(
-      { p1: "Villager", p2: "Werewolf", p3: "Villager", p4: "Tanner" },
-      ["Villager", "Villager", "Villager"],
-      { p1: "p2", p2: "p2", p3: "p2", p4: "p4" }, // p2 has 3, p4 has 1
-      { p2: "Shield" }
-    );
-    // p4 only has 1 vote, doesn't meet the ≥2 threshold
-    const eliminated = resolveEliminations(room);
-    expect(eliminated).toHaveLength(0);
+  it("bodyguard protects their pick, even from a hunter", () => {
+    expect(game(["Bodyguard", "Werewolf", "Villager", "Seer"], "baba").dead).toBe("a");
+    expect(game(["Hunter", "Villager", "Bodyguard", "Seer"], "baba").dead).toBe("a");
   });
 
-  it("Shield: second-highest eliminated if they have ≥2 votes", () => {
-    const room = makeRoom(
-      { p1: "Villager", p2: "Werewolf", p3: "Villager", p4: "Tanner" },
-      ["Villager", "Villager", "Villager"],
-      { p1: "p2", p2: "p2", p3: "p4", p4: "p4" }, // p2=2, p4=2 — same votes, but p2 has shield
-      { p2: "Shield" }
-    );
-    // p2 has Shield and 2 votes; p4 has 2 votes
-    // Same max vote count but p2 has shield, so p2 is excluded → p4 eliminated
-    const eliminated = resolveEliminations(room);
-    expect(eliminated).toContain("p4");
-    expect(eliminated).not.toContain("p2");
+  it("artifacts can save you", () => {
+    expect(game(["Werewolf", "Seer", "Villager"], "baa", { a: "Shield" }).dead).toBe("");
+    expect(game(["Werewolf", "Seer", "Villager"], "baa", { a: "CloakOfPrince" }).dead).toBe("");
+    expect(game(["Werewolf", "Seer", "Villager"], "-aa", { b: "SwordOfBodyguard" }).dead).toBe("");
   });
 
-  it("Hunter chain: eliminated Hunter kills their vote target", () => {
-    const room = makeRoom(
-      { p1: "Hunter", p2: "Werewolf", p3: "Villager" },
-      ["Villager", "Villager", "Villager"],
-      { p1: "p3", p2: "p1", p3: "p1" } // p1 Hunter gets 2 votes, they voted for p3
-    );
-    const eliminated = resolveEliminations(room);
-    expect(eliminated).toContain("p1");
-    expect(eliminated).toContain("p3");
+  it("top two die when wolves, aliens and villagers are all in play", () => {
+    expect(game(["Werewolf", "Alien", "Seer", "Villager"], "baaa").dead).toBe("ab");
   });
 });
 
-describe("evaluateWinners", () => {
-  it("Village wins when a werewolf is eliminated", () => {
-    const room = makeRoom(
-      { p1: "Villager", p2: "Werewolf", p3: "Villager" },
-      ["Villager", "Villager", "Villager"]
-    );
-    const winners = evaluateWinners(room, ["p2"]);
-    expect(winners.some((w) => w.team === "village")).toBe(true);
-    expect(winners.some((w) => w.team === "werewolf")).toBe(false);
+describe("village and werewolves", () => {
+  it("village wins with a dead wolf, even if others die too", () => {
+    expect(game(["Werewolf", "Seer", "Villager"], "baa").winners).toBe("bc");
+    expect(game(["Werewolf", "Seer", "Villager", "Drunk"], "baab").winners).toBe("bcd");
   });
 
-  it("Werewolf wins when no werewolves eliminated and a player died", () => {
-    const room = makeRoom(
-      { p1: "Villager", p2: "Werewolf", p3: "Villager" },
-      ["Villager", "Villager", "Villager"]
-    );
-    const winners = evaluateWinners(room, ["p3"]);
-    expect(winners.some((w) => w.team === "werewolf")).toBe(true);
-    expect(winners.some((w) => w.team === "village")).toBe(false);
+  it("wolves and minion win when no wolf dies, even if the minion does", () => {
+    const g = game(["Werewolf", "Minion", "Seer"], "bcb");
+    expect(g.dead).toBe("b");
+    expect(g.winners).toBe("ab");
+    expect(g.headline).toBe("Werewolves win");
   });
 
-  it("Tanner wins alone when only tanner eliminated", () => {
-    const room = makeRoom(
-      { p1: "Villager", p2: "Werewolf", p3: "Tanner" },
-      ["Villager", "Villager", "Villager"]
-    );
-    const winners = evaluateWinners(room, ["p3"]);
-    expect(winners.some((w) => w.team === "tanner")).toBe(true);
-    // Werewolf survives → werewolf team also wins
-    expect(winners.some((w) => w.team === "werewolf")).toBe(true);
+  it("without wolves the village must kill nobody", () => {
+    expect(game(["Seer", "Villager", "Drunk"], "bca").winners).toBe("abc");
+    const g = game(["Seer", "Villager", "Drunk"], "baa");
+    expect(g.winners).toBe("");
+    expect(g.headline).toBe("Nobody wins");
   });
 
-  it("Tanner + Village both win when tanner AND werewolf eliminated", () => {
-    const room = makeRoom(
-      { p1: "Villager", p2: "Werewolf", p3: "Tanner" },
-      ["Villager", "Villager", "Villager"]
-    );
-    const winners = evaluateWinners(room, ["p2", "p3"]);
-    expect(winners.some((w) => w.team === "tanner")).toBe(true);
-    expect(winners.some((w) => w.team === "village")).toBe(true);
+  it("without wolves the minion and squire need somebody else dead", () => {
+    expect(game(["Minion", "Villager", "Drunk"], "bab").winners).toBe("a");
+    expect(game(["Squire", "Villager", "Drunk"], "baa").winners).toBe("");
+    expect(game(["Minion", "Villager", "Drunk"], "bca").winners).toBe("bc");
   });
 
-  it("Werewolf wins with no elimination (wolves exist)", () => {
-    const room = makeRoom(
-      { p1: "Villager", p2: "Werewolf" },
-      ["Villager", "Villager", "Villager"]
-    );
-    const winners = evaluateWinners(room, []);
-    expect(winners.some((w) => w.team === "werewolf")).toBe(true);
+  it("a wolf's vote turns the cursed, anybody else's doesn't", () => {
+    const g = game(["Werewolf", "Cursed", "Seer"], "bab");
+    expect(g.dead).toBe("b");
+    expect(g.winners).toBe("c");
+    expect(g.outcomes[1]!.role).toBe("Werewolf");
+    expect(game(["Werewolf", "Cursed", "Seer"], "cab").outcomes[1]!.role).toBe("Cursed");
+  });
+});
+
+describe("tanners", () => {
+  it("a dead tanner wins and stops the wolves", () => {
+    const g = game(["Werewolf", "Tanner", "Seer"], "bab");
+    expect(g.winners).toBe("b");
+    expect(g.headline).toBe("Tanner wins");
   });
 
-  it("Village wins with no elimination and no wolves", () => {
-    const room = makeRoom(
-      { p1: "Villager", p2: "Villager" },
-      ["Villager", "Villager", "Villager"]
-    );
-    const winners = evaluateWinners(room, []);
-    expect(winners.some((w) => w.team === "village")).toBe(true);
+  it("tanner and village both win if a wolf dies too", () => {
+    const g = game(["Werewolf", "Tanner", "Seer", "Drunk"], "baba");
+    expect(g.dead).toBe("ab");
+    expect(g.winners).toBe("bcd");
   });
 
-  it("Minion edge case: no wolves dealt, minion alive, non-minion dies → werewolf team wins", () => {
-    const room = makeRoom(
-      { p1: "Minion", p2: "Villager", p3: "Villager" },
-      ["Villager", "Villager", "Villager"]
-    );
-    const winners = evaluateWinners(room, ["p3"]);
-    expect(winners.some((w) => w.team === "werewolf")).toBe(true);
+  it("apprentice wins with the tanner, or takes over", () => {
+    expect(game(["Werewolf", "Tanner", "ApprenticeTanner"], "bab").winners).toBe("bc");
+    expect(game(["Werewolf", "Villager", "ApprenticeTanner"], "ccb").winners).toContain("c");
+  });
+});
+
+describe("aliens", () => {
+  it("win by surviving, lose if one dies", () => {
+    expect(game(["Alien", "Seer", "Villager"], "bcb").winners).toBe("a");
+    expect(game(["Alien", "Seer", "Villager"], "baa").winners).toBe("bc");
   });
 
-  it("Claw of Werewolf artifact: holder treated as werewolf for win condition", () => {
-    const room = makeRoom(
-      { p1: "Villager", p2: "Villager", p3: "Villager" },
-      ["Villager", "Villager", "Villager"],
-      {},
-      { p2: "ClawOfWerewolf" }
-    );
-    // p2 has Claw — treated as Werewolf, no wolf eliminated
-    const winners = evaluateWinners(room, ["p3"]);
-    expect(winners.some((w) => w.team === "werewolf")).toBe(true);
+  it("a dead synthetic wins alone", () => {
+    const g = game(["SyntheticAlien", "Alien", "Villager"], "baa");
+    expect(g.winners).toBe("a");
+    expect(game(["SyntheticAlien", "Alien", "Villager", "Seer"], "baba").winners).toBe("a");
   });
 
-  it("Claw of Werewolf: holder eliminated → village wins", () => {
-    const room = makeRoom(
-      { p1: "Villager", p2: "Villager", p3: "Villager" },
-      ["Villager", "Villager", "Villager"],
-      {},
-      { p2: "ClawOfWerewolf" }
-    );
-    const winners = evaluateWinners(room, ["p2"]);
-    expect(winners.some((w) => w.team === "village")).toBe(true);
+  it("groob and zerb hunt each other when both are here", () => {
+    const g = game(["Groob", "Zerb", "Alien", "Villager"], "babb");
+    expect(g.dead).toBe("b");
+    expect(g.winners).toBe("ad");
+    expect(game(["Groob", "Alien", "Villager"], "ccb").winners).toBe("ab");
+  });
+
+  it("leader needs both groob and zerb alive", () => {
+    expect(game(["Groob", "Zerb", "Leader"], "cab").winners).toContain("c");
+    expect(game(["Groob", "Zerb", "Leader", "Seer"], "bcbb").winners).not.toContain("c");
+  });
+
+  it("every alien voting for the leader wins it", () => {
+    const g = game(["Alien", "Leader", "Villager", "Seer"], "baaa");
+    expect(g.dead).toBe("a");
+    expect(g.winners).toBe("a");
+  });
+
+  it("three-way: each side needs a rival dead and its own alive", () => {
+    expect(game(["Werewolf", "Alien", "Seer", "Villager"], "baaa").winners).toBe("cd");
+    expect(game(["Werewolf", "Alien", "Seer", "Villager"], "caaa").winners).toBe("b");
+  });
+});
+
+describe("loners", () => {
+  it("mortician wins with a dead neighbour, alongside the others", () => {
+    expect(game(["Mortician", "Werewolf", "Seer", "Villager"], "babb").winners).toBe("acd");
+    expect(game(["Mortician", "Villager", "Werewolf", "Villager"], "cacb").winners).toBe("bd");
+  });
+
+  it("blob wins if it and both neighbours live, as an extra winner", () => {
+    expect(game(["Blob", "Villager", "Werewolf", "Villager"], "cacb").winners).toBe("abd");
+    expect(game(["Blob", "Villager", "Werewolf", "Villager"], "bcbb").winners).toBe("c");
+  });
+});
+
+describe("artifacts change sides", () => {
+  it("claw, brand and alien artifact", () => {
+    expect(game(["Villager", "Seer", "Drunk"], "baa", { a: "ClawOfWerewolf" }).winners).toBe("bc");
+    expect(game(["Werewolf", "Seer", "Drunk"], "baa", { a: "BrandOfVillager" }).winners).toBe("");
+    expect(game(["Villager", "Seer", "Drunk"], "bcb", { a: "AlienArtifact" }).winners).toBe("a");
+  });
+
+  it("the traitor wins only if a teammate dies", () => {
+    expect(game(["Werewolf", "Seer", "Villager"], "ccb", { b: "DaggerOfTraitor" }).winners).toBe("ab");
+    expect(game(["Werewolf", "Seer", "Villager"], "baa", { b: "DaggerOfTraitor" }).winners).toBe("c");
   });
 });

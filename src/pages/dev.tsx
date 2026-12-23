@@ -1,9 +1,8 @@
 /**
  * Dev-only multi-player test harness — not available in production.
  *
- * Each iframe loads the real site at /?devPlayer=N, which triggers auto
- * setup: player 1 creates the room, players 2+ wait for the room code via
- * BroadcastChannel then auto-join.
+ * Each iframe loads the real site at /?devPlayer=N, which sets itself up:
+ * player 1 creates the room, the others wait for its code and join.
  *
  * Usage: npm run dev → open http://localhost:3000/dev
  */

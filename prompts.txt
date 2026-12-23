@@ -210,7 +210,7 @@ Sentinel (Village Team): Wakes first and places a shield token on one player's c
 
 Alpha Wolf (Werewolf Team): An extra werewolf card is placed in the center, face down and perpendicular to the main three.  After the main werewolves sleep, the Alpha Wolf wakes to swap the center werewolf card with any non-werewolf player's card without looking.  This can turn a village player into a werewolf.
 
-Mystic Wolf (Werewolf Team): Wakes after the main werewolves and may look at one other player's card.  Unlike the Seer, they cannot look at center cards. They do not know who else is on the werewolf team. 
+Mystic Wolf (Werewolf Team): Wakes after the main werewolves and may look at one other player's card.  Unlike the Seer, they cannot look at center cards. 
 
 Dream Wolf (Werewolf Team): Does not wake up.  During the werewolf or minion phase, the Dream Wolf sticks out their thumb so others can identify them, but they do not know who the other werewolves are. 
 

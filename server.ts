@@ -14,7 +14,7 @@ const handle = app.getRequestHandler();
 app.prepare().then(() => {
   const httpServer = createServer(
     (req: IncomingMessage, res: ServerResponse) => {
-      // Health check endpoint for AWS load balancer
+      // Health check endpoint for the host
       if (req.url === "/api/health" && req.method === "GET") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ status: "ok", rooms: getRoomCount() }));
@@ -33,12 +33,9 @@ app.prepare().then(() => {
     },
   });
 
-  // Store io globally so gameStore timers can emit if needed
-  (global as Record<string, unknown>).__io = io;
-
   registerSocketHandlers(io);
 
-  httpServer.listen(port, () => {
+  httpServer.listen(port, "0.0.0.0", () => {
     console.log(`> Ready on http://localhost:${port}`);
   });
 });
