@@ -2,6 +2,8 @@
 
 One Night Ultimate Simultaneous Werewolf — a real-time browser game. Everybody does their night action at the same time without seeing what happened. The server then plays the actions out one after another in the official wake order, and in the morning each player sees their own results. 44 roles from the base game, Daybreak, Alien and the bonus packs, for 3 to 12 players. Built with Next.js 15, Socket.io 4, TypeScript, and Tailwind CSS. No database; all state lives in memory for the lifetime of the server process.
 
+Play it at https://onus-werewolf.onrender.com
+
 ## Requirements
 
 - Node.js 22+
