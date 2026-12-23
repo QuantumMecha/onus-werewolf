@@ -144,7 +144,7 @@ Runs Vitest then Playwright in sequence. This is what CI runs.
 
 ## Deploy
 
-The app runs on Render's free plan, and every push to `main` redeploys it.
+The app runs on Render's free plan. After pushing to `main`, start a deploy from the Render dashboard. Pushes only deploy by themselves once Render is connected to GitHub.
 
 - Build: `npm ci --include=dev && npm run build`
 - Start: `npm start`
