@@ -40,7 +40,11 @@ async function table(count = 3) {
   host.socket.emit("room:create", { playerId: host.id, name: "P1" });
   await until(() => host.room);
   const code = host.room!.code;
-  for (const p of all.slice(1)) p.socket.emit("room:join", { playerId: p.id, name: p.id.toUpperCase(), roomCode: code });
+  // One at a time, so everybody sits in the order of their number
+  for (const p of all.slice(1)) {
+    p.socket.emit("room:join", { playerId: p.id, name: p.id.toUpperCase(), roomCode: code });
+    await until(() => p.room);
+  }
   await until(() => all.every((p) => p.room?.players.length === count));
   return { all, host, code };
 }

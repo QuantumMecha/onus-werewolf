@@ -130,7 +130,7 @@ npx playwright install --with-deps chromium
 - `tests/e2e/lobby.spec.ts`: joining, picking cards, kicking, coming back after closing the page
 - `tests/e2e/full-game.spec.ts`: a complete 4-player game, from the lobby to the next game
 
-To try a game by yourself, run `npm run dev` and open [http://localhost:3000/dev](http://localhost:3000/dev). It shows three players side by side.
+To try a game by yourself, open `/dev`, on the live site or at [http://localhost:3000/dev](http://localhost:3000/dev) after `npm run dev`. It shows three players side by side, in a room of their own.
 
 ### Run everything
 
@@ -244,7 +244,7 @@ src/
   pages/
     index.tsx                # Homepage: name, new game, join
     lobby/[code].tsx         # The game itself; picks a screen for each phase
-    dev.tsx                  # Three players on one page (development only)
+    dev.tsx                  # Three players on one page, for testing
   server/
     socket.ts                # Socket.io events and countdowns
     store/

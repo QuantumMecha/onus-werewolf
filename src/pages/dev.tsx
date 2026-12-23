@@ -1,20 +1,18 @@
 /**
- * Dev-only multi-player test harness — not available in production.
+ * Three players on one page, for trying a game by yourself. Also works on the
+ * live site: every visit gets a room of its own, so it can't touch other games.
  *
  * Each iframe loads the real site at /?devPlayer=N, which sets itself up:
  * player 1 creates the room, the others wait for its code and join.
  *
- * Usage: npm run dev → open http://localhost:3000/dev
+ * Usage: open /dev, on the live site or after npm run dev
  */
 import { useEffect, useState } from "react";
-import type { GetServerSideProps, NextPage } from "next";
-
-export const getServerSideProps: GetServerSideProps = () => {
-  if (process.env.NODE_ENV !== "development") {
-    return Promise.resolve({ notFound: true as const });
-  }
-  return Promise.resolve({ props: {} });
-};
+import type { NextPage } from "next";
+import Head from "next/head";
+import { v4 as uuidv4 } from "uuid";
+import { DEV_ROOM_KEY } from "~/hooks/useDevSetup";
+import { DEV_RUN_KEY } from "~/hooks/useSession";
 
 // Change to test with more players. Remember: you need playerCount + 3 roles.
 const PANEL_COUNT = 3;
@@ -23,11 +21,13 @@ const FRAME_W = 390;
 const FRAME_H = 820;
 
 const DevPage: NextPage = () => {
-  // Iframes are only rendered after this effect runs, guaranteeing that
-  // dev_room_code is cleared before any iframe can read it.
+  // Iframes are only rendered after this effect runs, guaranteeing that the old
+  // room code is gone before any iframe can read it. The frames share this
+  // tab's sessionStorage, and nobody else's.
   const [ready, setReady] = useState(false);
   useEffect(() => {
-    localStorage.removeItem("dev_room_code");
+    sessionStorage.removeItem(DEV_ROOM_KEY);
+    sessionStorage.setItem(DEV_RUN_KEY, uuidv4());
     setReady(true);
   }, []);
 
@@ -42,14 +42,18 @@ const DevPage: NextPage = () => {
         gap: "10px",
       }}
     >
-      <p style={{ color: "#555", fontSize: "11px", fontFamily: "monospace", margin: 0 }}>
-        🧪 dev harness — {PANEL_COUNT} players — auto-setup on load — 404 in production
+      <Head>
+        <title>Test table · One Night Werewolf</title>
+        <meta name="robots" content="noindex" />
+      </Head>
+      <p style={{ color: "#8a8a8a", fontSize: "11px", fontFamily: "monospace", margin: 0 }}>
+        🧪 test table — {PANEL_COUNT} players — reload the page for a new game
       </p>
 
       <div style={{ display: "flex", gap: "12px", overflowX: "auto", alignItems: "flex-start" }}>
         {ready && Array.from({ length: PANEL_COUNT }, (_, i) => (
           <div key={i} style={{ flexShrink: 0 }}>
-            <p style={{ color: "#444", fontSize: "10px", fontFamily: "monospace", textAlign: "center", margin: "0 0 4px" }}>
+            <p style={{ color: "#8a8a8a", fontSize: "10px", fontFamily: "monospace", textAlign: "center", margin: "0 0 4px" }}>
               Player {i + 1}{i === 0 ? " (host)" : ""}
             </p>
             <iframe

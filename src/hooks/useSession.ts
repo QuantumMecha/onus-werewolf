@@ -10,9 +10,23 @@ interface Session {
 }
 
 const STORAGE_KEY = "onus_player";
+/** Set by the /dev page, so its players differ from those of anyone else testing. */
+export const DEV_RUN_KEY = "dev_run";
 const FORGET_GAME_MS = 6 * 60 * 60 * 1000;
 
 const EMPTY: Session = { playerId: "", name: "", lastCode: null, lastSeen: 0 };
+
+/** Which /dev frame this is, if it is one. The address alone isn't enough. */
+function loadDev(): { player: string; run: string } | null {
+  const player = new URLSearchParams(window.location.search).get("devPlayer");
+  if (!player) return null;
+  try {
+    const run = sessionStorage.getItem(DEV_RUN_KEY);
+    return run ? { player, run } : null;
+  } catch {
+    return null;
+  }
+}
 
 function load(): Session {
   let saved: Partial<Session> = {};
@@ -41,13 +55,10 @@ export function useSession() {
   const [devPlayer, setDevPlayer] = useState<string | null>(null);
 
   useEffect(() => {
-    const dev =
-      process.env.NODE_ENV === "development"
-        ? new URLSearchParams(window.location.search).get("devPlayer")
-        : null;
+    const dev = loadDev();
     if (dev) {
-      setDevPlayer(dev);
-      setSession({ ...EMPTY, playerId: `dev-p${dev}`, name: `Player ${dev}` });
+      setDevPlayer(dev.player);
+      setSession({ ...EMPTY, playerId: `dev-${dev.run}-${dev.player}`, name: `Player ${dev.player}` });
     } else {
       setSession(load());
     }

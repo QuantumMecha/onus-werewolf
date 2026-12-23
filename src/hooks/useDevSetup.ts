@@ -1,11 +1,11 @@
 import { useEffect, useRef } from "react";
 import { useGame } from "./useGame";
 
-const KEY = "dev_room_code";
+export const DEV_ROOM_KEY = "dev_room_code";
 
 /**
  * Fills the table by itself on the /dev page: player 1 starts a game and leaves
- * the code in localStorage, and the other frames pick it up from there.
+ * the code in sessionStorage, and the other frames pick it up from there.
  */
 export function useDevSetup() {
   const { session, room, connected, create, join } = useGame();
@@ -18,7 +18,7 @@ export function useDevSetup() {
     if (devPlayer === "1") return create(name);
 
     const tryJoin = () => {
-      const code = localStorage.getItem(KEY);
+      const code = sessionStorage.getItem(DEV_ROOM_KEY);
       if (!code) return;
       clearInterval(t);
       join(code, name);
@@ -28,6 +28,6 @@ export function useDevSetup() {
   }, [devPlayer, connected, name, create, join]);
 
   useEffect(() => {
-    if (devPlayer === "1" && room) localStorage.setItem(KEY, room.code);
+    if (devPlayer === "1" && room) sessionStorage.setItem(DEV_ROOM_KEY, room.code);
   }, [devPlayer, room]);
 }
