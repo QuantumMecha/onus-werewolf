@@ -1,3 +1,5 @@
+import type { CardsEach } from "../game/places";
+
 export type RoleType =
   // ── One Night Ultimate Werewolf ──────────────────────────────────────────────
   | "Doppelganger"
@@ -69,7 +71,7 @@ export type GamePhase =
 
 export type TeamType = "village" | "werewolf" | "tanner" | "alien" | "blob" | "independent";
 
-/** A place on the table: in front of a player, or one of the center cards. */
+/** A spot on the table: a place in front of a player (see places.ts), or one of the center cards. */
 export type Slot = `p:${string}` | `c:${number}`;
 
 /** A physical card. It keeps its identity as it moves around the table. */
@@ -82,9 +84,16 @@ export interface Card {
 
 /** What a player picked. The player's role decides what the picks mean. All empty = skipped. */
 export interface NightAction {
+  /** Places in front of players. With one card each, that's the same as the player. */
   players: string[];
   centers: number[];
   direction?: "left" | "right";
+}
+
+export interface Copied {
+  by: string;
+  from: string;
+  role: RoleType;
 }
 
 export interface CardMove {
@@ -104,8 +113,8 @@ export interface ReportEntry {
   tone: "look" | "move" | "info" | "blocked" | "alert";
   /** Cards this player saw, at the position they were in at that moment. */
   cards: SeenCard[];
-  /** Players this entry is about. */
-  people: string[];
+  /** Places this entry is about. Every place of a player, if it isn't about one card. */
+  about: string[];
   moves: CardMove[];
 }
 
@@ -150,9 +159,9 @@ export interface SerializablePlayer {
 export interface ResultState extends GameResult {
   eliminated: Elimination[];
   votes: { voterId: string; targetId: string | null }[];
-  dealtPlayers: { playerId: string; card: Card }[];
+  dealtPlayers: { place: string; card: Card }[];
   dealtCenter: Card[];
-  finalPlayers: { playerId: string; card: Card }[];
+  finalPlayers: { place: string; card: Card }[];
   finalCenter: Card[];
   artifacts: { playerId: string; artifact: ArtifactType }[];
   nightLog: NightEvent[];
@@ -166,6 +175,7 @@ export interface SerializableGameRoom {
   /** In seating order: the next player in the list sits to your left. */
   players: SerializablePlayer[];
   selectedRoles: RoleType[];
+  cardsEach: CardsEach;
   centerCount: number;
   /**
    * True when the night is only waiting on players who have dropped out.
@@ -179,21 +189,32 @@ export interface SerializableGameRoom {
   voteEndTime: number | null;
   votesSubmittedCount: number;
   // From the day phase onwards
-  shieldedPlayerIds: string[];
+  shieldedPlaces: string[];
   artifactPlayerIds: string[];
-  revealedPlayers: { playerId: string; role: RoleType }[];
+  revealedPlaces: { place: string; role: RoleType }[];
   revealedCenter: { index: number; role: RoleType }[];
   // Result phase only
   result: ResultState | null;
 }
 
-/** What only one player may know. Sent to that player alone. */
-export interface PrivateState {
-  role: RoleType | null;
-  /** Doppelganger only: who was copied, and what they were. */
-  copied: { playerId: string; role: RoleType } | null;
+/** A card a player was dealt, and what they know about it before the morning. */
+export interface HandCard {
+  place: string;
+  role: RoleType;
+  /** Doppelganger only: which card was copied, and what it was. */
+  copied: { place: string; role: RoleType } | null;
   /** The other werewolves or aliens, as dealt. Null for roles that aren't told. */
   teammates: string[] | null;
+  /** This card's action has been picked. */
+  done: boolean;
+}
+
+/** What only one player may know. Sent to that player alone. */
+export interface PrivateState {
+  /** As dealt. Empty in the lobby. */
+  hand: HandCard[];
+  /** How many picks this player has sent in, so an answer can say which question it belongs to. */
+  turn: number;
   hasSubmitted: boolean;
   /** Null until everybody has acted. */
   report: ReportEntry[] | null;
@@ -216,21 +237,24 @@ export interface GameRoom {
   selectedRoles: RoleType[];
   phase: GamePhase;
   discussionMinutes: number;
+  cardsEach: CardsEach;
 
-  // Cards. `dealt*` never change; the others move during night resolution.
+  // Cards, by place. `dealt*` never change; the others move during night resolution.
   dealtCards: Map<string, Card>;
   dealtCenter: Card[];
   playerCards: Map<string, Card>;
-  /** Three cards, plus the extra Werewolf at index 3 when the Alpha Wolf is in the game. */
+  /** The extra Werewolf comes last, when the Alpha Wolf is in the game. */
   centerCards: Card[];
 
   // Night
+  /** By the place of the card that acts. */
   nightActions: Map<string, NightAction>;
-  copied: { copierId: string; playerId: string; role: RoleType } | null;
+  /** The Doppelganger's place, the place they copied, and what was there. */
+  copied: Copied | null;
   reports: Map<string, ReportEntry[]>;
   nightLog: NightEvent[];
-  shieldedPlayerIds: Set<string>;
-  revealedPlayerIds: Set<string>;
+  shieldedPlaces: Set<string>;
+  revealedPlaces: Set<string>;
   revealedCenterIndices: Set<number>;
   artifacts: Map<string, ArtifactType>;
 

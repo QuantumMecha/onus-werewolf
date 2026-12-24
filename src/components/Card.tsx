@@ -6,12 +6,14 @@ import { cn } from "~/lib/cn";
 export function Icon({
   name,
   className,
+  style,
 }: {
   name: RoleType | ArtifactType | "artifact" | "skull" | "wolf";
   className?: string;
+  style?: CSSProperties;
 }) {
   return (
-    <svg className={cn("fill-current", className)} aria-hidden="true">
+    <svg className={cn("fill-current", className)} style={style} aria-hidden="true">
       <use href={`/icons.svg#${name}`} />
     </svg>
   );

@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { useEffect, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { useGame } from "~/hooks/useGame";
+import { useFit } from "~/hooks/useFit";
 import { cn } from "~/lib/cn";
 
 const BUTTON_STYLES = {
@@ -42,25 +43,29 @@ export function Modal({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  const { outer, inner } = useFit<HTMLDivElement>();
   return (
     <div
       className="fixed inset-0 z-40 flex animate-fade items-end justify-center bg-ink-950/70 sm:items-center sm:p-6"
       onClick={onClose}
     >
       <div
+        ref={outer}
         role="dialog"
         aria-modal="true"
         aria-label={title}
         onClick={(e) => e.stopPropagation()}
-        className="panel flex max-h-[85dvh] w-full max-w-lg animate-rise flex-col !bg-ink-900/95 max-sm:rounded-b-none"
+        className="panel flex max-h-[90%] w-full max-w-lg animate-rise flex-col overflow-hidden !bg-ink-900/95 max-sm:rounded-b-none"
       >
-        <header className="flex items-center justify-between border-b border-white/10 py-2 pl-5 pr-2">
+        <header className="flex shrink-0 items-center justify-between border-b border-white/10 py-2 pl-5 pr-2">
           <h2 className="font-title text-2xl font-bold">{title}</h2>
           <button type="button" onClick={onClose} aria-label="Close" className="rounded-lg p-3 text-bone-dim hover:text-bone">
             <X size={22} />
           </button>
         </header>
-        <div className="overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">{children}</div>
+        <div ref={inner} className="flex min-h-0 flex-col p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          {children}
+        </div>
       </div>
     </div>
   );

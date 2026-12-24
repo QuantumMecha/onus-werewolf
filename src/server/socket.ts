@@ -13,6 +13,7 @@ import {
   privateState,
   resetGame,
   serializeRoom,
+  setCardsEach,
   setDiscussionMinutes,
   setSelectedRoles,
   startDay,
@@ -28,6 +29,9 @@ export const HOST_GRACE_MS = 20_000;
 
 // One countdown per room, so a timer from an old game can never end a new one
 const countdowns = new Map<string, NodeJS.Timeout>();
+
+/** Player ids also name the places on the table, which use "#", so that can't be part of one. */
+const isPlayerId = (id: unknown): id is string => typeof id === "string" && /^[\w-]{1,64}$/.test(id);
 
 function stopCountdown(code: string) {
   clearTimeout(countdowns.get(code));
@@ -112,7 +116,7 @@ export function registerSocketHandlers(io: SocketIOServer): void {
     // ── Coming and going ─────────────────────────────────────────────────────
 
     socket.on("room:create", (data?: { playerId?: string; name?: string }) => {
-      if (typeof data?.playerId !== "string" || !data.playerId) return error("Try reloading the page");
+      if (!isPlayerId(data?.playerId)) return error("Try reloading the page");
       if (!cleanName(data.name)) return error("Enter your name first");
       leave();
       const room = createRoom(data.playerId, data.name!, socket.id);
@@ -122,7 +126,7 @@ export function registerSocketHandlers(io: SocketIOServer): void {
     });
 
     socket.on("room:join", (data?: { playerId?: string; name?: string; roomCode?: string }) => {
-      if (typeof data?.playerId !== "string" || !data.playerId) return error("Try reloading the page");
+      if (!isPlayerId(data?.playerId)) return error("Try reloading the page");
       if (typeof data.roomCode !== "string") return error("Enter a game code");
       const code = data.roomCode.trim().toUpperCase();
 
@@ -164,11 +168,12 @@ export function registerSocketHandlers(io: SocketIOServer): void {
     });
     on("room:set-roles", (room, playerId, data) => setSelectedRoles(room, playerId, data.roles));
     on("game:set-timer", (room, playerId, data) => setDiscussionMinutes(room, playerId, data.minutes));
+    on("game:set-cards", (room, playerId, data) => setCardsEach(room, playerId, data.cards));
     on("room:start-game", startGame);
 
     // ── Game ─────────────────────────────────────────────────────────────────
 
-    on("game:night-action", (room, playerId, data) => submitNightAction(room, playerId, data.action));
+    on("game:night-action", (room, playerId, data) => submitNightAction(room, playerId, data.action, data.turn));
     on("game:continue-night", continueNight);
     on("game:start-day", startDay);
     on("game:end-discussion", (room, playerId) =>

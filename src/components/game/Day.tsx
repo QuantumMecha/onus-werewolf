@@ -1,9 +1,10 @@
 import { useState } from "react";
+import { ownerOf } from "~/server/game/places";
 import { isAlien, isWerewolf } from "~/server/game/roles";
 import { useTable } from "~/hooks/useGame";
 import { clock, useCountdown } from "~/hooks/useCountdown";
 import { cn } from "~/lib/cn";
-import { centerSlot, playerSlot } from "~/lib/layout";
+import { centerSlot, placeSlot, slotsOf } from "~/lib/layout";
 import { Table, faceDownCards } from "~/components/Table";
 import { Button } from "~/components/ui";
 import { Knowledge } from "./Knowledge";
@@ -28,17 +29,14 @@ function Timer({ end }: { end: number | null }) {
 
 /** What everybody can see on the table during the day: turned cards, shields, artifacts. */
 function usePublicTable() {
-  const { room, me, seats } = useTable();
+  const { room } = useTable();
   return {
-    players: room.players,
-    me,
-    centerCount: room.centerCount,
-    shielded: room.shieldedPlayerIds,
+    shielded: room.shieldedPlaces,
     artifacts: room.artifactPlayerIds,
-    cards: faceDownCards(seats, room.centerCount).map((c) => ({
+    cards: faceDownCards(room).map((c) => ({
       ...c,
       role:
-        room.revealedPlayers.find((r) => playerSlot(r.playerId) === c.slot)?.role ??
+        room.revealedPlaces.find((r) => placeSlot(r.place) === c.slot)?.role ??
         room.revealedCenter.find((r) => centerSlot(r.index) === c.slot)?.role,
     })),
   };
@@ -48,12 +46,13 @@ export function Day() {
   const { room, isHost, emit } = useTable();
   return (
     <Stage title="Day" aside={<Timer end={room.discussionEndTime} />} table={<Table {...usePublicTable()} />}>
-      <p className="mb-4 leading-snug text-bone-dim">
-        Talk it over. Say what you did, or lie about it. When the time is up, everybody votes.
-      </p>
-      <Knowledge />
+      <Knowledge>
+        <p className="leading-snug text-bone-dim">
+          Talk it over. Say what you did, or lie about it. When the time is up, everybody votes.
+        </p>
+      </Knowledge>
       {isHost && (
-        <Button look="main" className="mt-5 w-full" onClick={() => emit("game:end-discussion")}>
+        <Button look="main" className="mt-3 w-full" onClick={() => emit("game:end-discussion")}>
           Vote now
         </Button>
       )}
@@ -75,9 +74,9 @@ export function Vote() {
       table={
         <Table
           {...table}
-          pickable={room.players.filter((p) => p.id !== me).map((p) => playerSlot(p.id))}
-          picked={target ? [playerSlot(target)] : []}
-          onPick={voted ? undefined : (slot) => setTarget(slot.slice(2) === target ? null : slot.slice(2))}
+          pickable={room.players.filter((p) => p.id !== me).flatMap((p) => slotsOf(p.id, room.cardsEach))}
+          picked={target ? slotsOf(target, room.cardsEach) : []}
+          onPick={voted ? undefined : (slot) => setTarget(ownerOf(slot.slice(2)) === target ? null : ownerOf(slot.slice(2)))}
         />
       }
     >
@@ -92,23 +91,24 @@ export function Vote() {
         </div>
       ) : (
         <>
-          <h2 className="text-xl font-bold leading-tight">Who should die?</h2>
-          <p className="mt-1.5 leading-snug text-bone-dim">
-            Tap a player. The most votes dies, and so does everybody tied with them. If nobody gets
-            more than one vote, nobody dies.
-            {twoDie && " If werewolves and aliens are both among you, second place dies too."}
-          </p>
-          <Button
-            look="danger"
-            className="mt-4 w-full"
-            disabled={!target}
-            onClick={() => emit("game:vote", { targetId: target })}
-          >
-            {target ? `Vote for ${nameOf(target)}` : "Pick somebody first"}
-          </Button>
-          <div className="mt-5 border-t border-white/10 pt-4">
-            <Knowledge />
+          <div className="mb-3 flex items-center justify-between gap-3 border-b border-white/10 pb-3">
+            <h2 className="text-xl font-bold leading-tight">Who should die?</h2>
+            <Button
+              look="danger"
+              className="min-w-[55%]"
+              disabled={!target}
+              onClick={() => emit("game:vote", { targetId: target })}
+            >
+              {target ? `Vote for ${nameOf(target)}` : "Tap a player"}
+            </Button>
           </div>
+          <Knowledge>
+            <p className="leading-snug text-bone-dim">
+              The most votes dies, and so does everybody tied with them. If nobody gets more than one
+              vote, nobody dies.
+              {twoDie && " If werewolves and aliens are both among you, second place dies too."}
+            </p>
+          </Knowledge>
         </>
       )}
     </Stage>

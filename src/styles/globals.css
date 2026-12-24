@@ -38,6 +38,64 @@
   }
 }
 
+/* ── The screen during a game ────────────────────────────────────────────────
+   Always exactly as big as the phone, so nothing has to scroll. Upright, the
+   table sits above the panel; sideways, next to it. */
+
+.stage {
+  display: grid;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  gap: 0.5rem 0.75rem;
+  grid-template: "top" auto "table" minmax(0, 1fr) "panel" auto / minmax(0, 1fr);
+  padding: max(0.5rem, env(safe-area-inset-top)) 0.5rem 0;
+}
+
+.stage > header {
+  padding-inline: 0.5rem;
+}
+
+.stage-panel {
+  width: 100%;
+  max-width: 34rem;
+  max-height: 52vh;
+  max-height: 52dvh;
+  justify-self: center;
+  border-bottom: 0;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+@media (orientation: landscape) {
+  .stage {
+    grid-template: "table top" auto "table panel" minmax(0, 1fr) / minmax(0, 1fr) clamp(15rem, 43vw, 25rem);
+    padding:
+      max(0.5rem, env(safe-area-inset-top)) max(0.5rem, env(safe-area-inset-right))
+      max(0.5rem, env(safe-area-inset-bottom)) max(0.5rem, env(safe-area-inset-left));
+  }
+
+  .stage-panel {
+    max-height: 100%;
+    align-self: center;
+    border-bottom: 1px solid rgb(255 255 255 / 0.1);
+    border-radius: 1rem;
+    padding-bottom: 0;
+  }
+}
+
+/* Everything is sized in rem, so this shrinks the whole game on a small phone */
+html:has(.stage) {
+  font-size: clamp(13px, min(4.3vw, 2.4vh), 100%);
+}
+
+@media (orientation: landscape) {
+  html:has(.stage) {
+    font-size: clamp(13px, 3.9vh, 100%);
+  }
+}
+
 /* ── Cards ──────────────────────────────────────────────────────────────────── */
 
 .card {

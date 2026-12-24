@@ -1,12 +1,14 @@
 import { ChevronLeft, ChevronRight, Pause, Play, Trophy } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ARTIFACT_DEFINITIONS, getRoleDefinition } from "~/server/game/roles";
-import type { ResultState } from "~/server/store/types";
+import { ownerOf } from "~/server/game/places";
+import type { ResultState, RoleType } from "~/server/store/types";
 import { useTable } from "~/hooks/useGame";
 import { cn } from "~/lib/cn";
-import { centerSlot, playerSlot } from "~/lib/layout";
+import { centerSlot, placeSlot } from "~/lib/layout";
 import { list } from "~/lib/list";
 import { Icon, RoleToken } from "~/components/Card";
+import { Pages } from "~/components/Pages";
 import { Table, type TableCard } from "~/components/Table";
 import { Button } from "~/components/ui";
 import { applyMoves } from "./Morning";
@@ -55,7 +57,7 @@ function Ending({
   const dead = result.eliminated.map((e) => e.playerId);
 
   const cards: TableCard[] = [
-    ...result.finalPlayers.map(({ playerId, card }) => ({ slot: playerSlot(playerId), card })),
+    ...result.finalPlayers.map(({ place, card }) => ({ slot: placeSlot(place), card })),
     ...result.finalCenter.map((card, i) => ({ slot: centerSlot(i), card })),
   ].map(({ slot, card }) => ({
     key: card.id,
@@ -72,15 +74,13 @@ function Ending({
 
   return (
     <Stage
-      title={stage === "votes" ? "The vote" : "The end"}
+      title={stage === "votes" ? "The vote" : <span className={cn(stage === "done" && "low:hidden")}>The end</span>}
+      aside={stage === "done" && <PlayAgainOnTop />}
       table={
         <Table
-          players={room.players}
-          me={me}
-          centerCount={room.centerCount}
           cards={cards}
           dead={stage === "votes" ? [] : dead}
-          shielded={room.shieldedPlayerIds}
+          shielded={room.shieldedPlaces}
           artifacts={room.artifactPlayerIds}
           arrows={
             showVotes
@@ -108,25 +108,26 @@ function Ending({
       {stage === "cards" && <p className="animate-pop py-6 text-center font-title text-3xl font-bold">{deaths}</p>}
       {stage === "done" && (
         <>
-          <div className="text-center">
+          <div className="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 text-center">
             {mine && (
               <p
                 className={cn(
-                  "mx-auto flex w-fit animate-pop items-center gap-2 rounded-full px-5 py-1 text-xl font-bold",
+                  "flex animate-pop items-center gap-2 whitespace-nowrap rounded-full px-4 py-0.5 text-lg font-bold low:px-3 low:text-base",
                   mine.won ? "bg-lamp-light text-ink-950" : "bg-ink-600 text-bone"
                 )}
               >
-                {mine.won && <Trophy size={20} />}
+                {mine.won && <Trophy size={18} />}
                 {mine.won ? "You win!" : "You lose"}
               </p>
             )}
-            <h2 className="mt-2 animate-rise font-title text-4xl font-bold leading-none">{result.headline}</h2>
-            <p className="mt-2 animate-rise leading-snug text-bone-dim">
-              {deaths}. {result.detail}
-            </p>
+            <h2 className="animate-rise font-title text-3xl font-bold leading-none low:text-2xl">{result.headline}</h2>
           </div>
           <Tabs tab={tab} setTab={setTab} />
-          {tab === "votes" ? <VoteList result={result} /> : <Outcomes result={result} />}
+          {tab === "votes" ? (
+            <VoteList result={result} />
+          ) : (
+            <Outcomes result={result} summary={`${deaths}. ${result.detail}`} />
+          )}
           <PlayAgain />
         </>
       )}
@@ -137,7 +138,7 @@ function Ending({
 function Tabs({ tab, setTab }: { tab: Tab; setTab: (tab: Tab) => void }) {
   const names: Record<Tab, string> = { end: "Who won", votes: "Votes", night: "The night" };
   return (
-    <div role="tablist" className="my-4 grid grid-cols-3 first:mt-0 gap-1 rounded-xl bg-ink-950/70 p-1">
+    <div role="tablist" className="mb-3 mt-2.5 grid shrink-0 grid-cols-3 gap-1 first:mt-0 low:mb-2 low:mt-2 rounded-xl bg-ink-950/70 p-1">
       {(Object.keys(names) as Tab[]).map((t) => (
         <button
           key={t}
@@ -145,7 +146,7 @@ function Tabs({ tab, setTab }: { tab: Tab; setTab: (tab: Tab) => void }) {
           role="tab"
           aria-selected={t === tab}
           onClick={() => setTab(t)}
-          className={cn("min-h-11 rounded-lg font-bold transition", t === tab ? "bg-ink-600 text-bone" : "text-bone-dim hover:text-bone")}
+          className={cn("min-h-10 rounded-lg font-bold transition low:min-h-9", t === tab ? "bg-ink-600 text-bone" : "text-bone-dim hover:text-bone")}
         >
           {names[t]}
         </button>
@@ -154,71 +155,90 @@ function Tabs({ tab, setTab }: { tab: Tab; setTab: (tab: Tab) => void }) {
   );
 }
 
-function Outcomes({ result }: { result: ResultState }) {
+function Outcomes({ result, summary }: { result: ResultState; summary: string }) {
   const { nameOf } = useTable();
   const outcomes = [...result.outcomes].sort((a, b) => Number(b.won) - Number(a.won));
+  const names = (roles: RoleType[]) => roles.map((r) => getRoleDefinition(r).name);
+  const cardsOf = (from: ResultState["finalPlayers"], id: string) =>
+    from.filter((c) => ownerOf(c.place) === id).map(({ card }) => card);
+
   return (
-    <ul className="space-y-3">
-      {outcomes.map((o, i) => {
-        const dealt = result.dealtPlayers.find((d) => d.playerId === o.playerId)!.card.role;
+    <Pages>
+      <p className="leading-snug text-bone-dim">{summary}</p>
+      {outcomes.map((o) => {
+        const dealt = cardsOf(result.dealtPlayers, o.playerId).map((c) => c.role);
+        const final = cardsOf(result.finalPlayers, o.playerId).map((c) => c.as ?? c.role);
+        // The bitten and the ones with a strong artifact aren't what their cards say
+        const now = final.includes(o.role) ? final : [o.role];
         const artifact = result.artifacts.find((a) => a.playerId === o.playerId)?.artifact;
         const died = result.eliminated.find((e) => e.playerId === o.playerId);
         return (
-          <li key={o.playerId} className="flex animate-rise items-center gap-3" style={{ animationDelay: `${i * 70}ms` }}>
+          <div key={o.playerId} className="flex items-center gap-3">
             <RoleToken role={o.role} />
             <div className="min-w-0 flex-1 leading-snug">
               <p className="font-bold">
                 {nameOf(o.playerId)}
                 {died && <Icon name="skull" className="ml-1.5 inline h-4 w-4 align-[-2px] text-blood-light" />}
-                <span className="font-medium text-bone-dim">
-                  {" "}
-                  {getRoleDefinition(o.role).name}
-                </span>
+                <span className="font-medium text-bone-dim"> {names(now).join(" and ")}</span>
               </p>
               <p className="text-bone-dim">
                 {died?.cause === "hunter" && "Shot by the Hunter. "}
                 {o.reason}.
-                {dealt !== o.role && ` Dealt the ${getRoleDefinition(dealt).name}.`}
+                {[...dealt].sort().join() !== [...now].sort().join() && ` Dealt the ${names(dealt).join(" and the ")}.`}
                 {artifact && ` Had the ${ARTIFACT_DEFINITIONS[artifact].name}.`}
               </p>
             </div>
             {o.won && <Trophy size={22} className="shrink-0 text-lamp-light" aria-label="won" />}
-          </li>
+          </div>
         );
       })}
-    </ul>
+    </Pages>
   );
 }
 
 function VoteList({ result }: { result: ResultState }) {
   const { nameOf } = useTable();
   return (
-    <ul className="space-y-1.5">
+    <Pages className="gap-1.5">
       {result.votes.map((v) => (
-        <li key={v.voterId}>
+        <p key={v.voterId}>
           <b>{nameOf(v.voterId)}</b>{" "}
           <span className="text-bone-dim">{v.targetId ? "voted for" : "didn't vote in time"}</span>{" "}
           <b>{v.targetId && nameOf(v.targetId).replace(/^You$/, "you")}</b>
-        </li>
+        </p>
       ))}
-    </ul>
+    </Pages>
   );
 }
 
 function PlayAgain() {
   const { isHost, emit } = useTable();
   return isHost ? (
-    <Button look="main" className="mt-5 w-full" onClick={() => emit("game:reset")}>
+    <Button look="main" className="mt-3 w-full shrink-0 low:hidden" onClick={() => emit("game:reset")}>
       Play again
     </Button>
   ) : (
-    <p className="mt-5 text-center text-bone-dim">The host can start another game.</p>
+    <p className="mt-3 text-center text-bone-dim low:hidden">The host can start another game.</p>
+  );
+}
+
+/** On a low screen the button goes next to the title, so the panel has more room. */
+function PlayAgainOnTop() {
+  const { isHost, emit } = useTable();
+  if (!isHost) return null;
+  return (
+    <Button
+      look="main"
+      className="hidden min-h-11 whitespace-nowrap px-4 py-1 text-base low:inline-flex"
+      onClick={() => emit("game:reset")}
+    >
+      Play again
+    </Button>
   );
 }
 
 /** The whole night, one role after another, with every card face up. */
 function Replay({ result, tabs }: { result: ResultState; tabs: React.ReactNode }) {
-  const { room, me } = useTable();
   const log = result.nightLog;
   const [step, setStep] = useState(0);
   const [playing, setPlaying] = useState(true);
@@ -232,7 +252,7 @@ function Replay({ result, tabs }: { result: ResultState; tabs: React.ReactNode }
   }, [playing, step, log.length]);
 
   const dealt: TableCard[] = [
-    ...result.dealtPlayers.map(({ playerId, card }) => ({ key: card.id, slot: playerSlot(playerId), role: card.role })),
+    ...result.dealtPlayers.map(({ place, card }) => ({ key: card.id, slot: placeSlot(place), role: card.role })),
     ...result.dealtCenter.map((card, i) => ({ key: card.id, slot: centerSlot(i), role: card.role })),
   ];
   const cards = log.slice(0, step).reduce((c, e) => applyMoves(c, e.moves), dealt);
@@ -243,12 +263,10 @@ function Replay({ result, tabs }: { result: ResultState; tabs: React.ReactNode }
 
   return (
     <Stage
-      title="The night"
+      title={<span className="low:hidden">The night</span>}
+      aside={<PlayAgainOnTop />}
       table={
         <Table
-          players={room.players}
-          me={me}
-          centerCount={room.centerCount}
           cards={cards}
           lit={event ? [...event.looked, ...event.moves.map((m) => m.to)] : []}
           notes={
@@ -266,9 +284,9 @@ function Replay({ result, tabs }: { result: ResultState; tabs: React.ReactNode }
       }
     >
       {tabs}
-      <div className="flex min-h-[4.5rem] items-center gap-3" key={step}>
+      <div className="flex min-h-[4rem] items-center gap-3" key={step}>
         {event && <RoleToken role={event.role} />}
-        <p className={cn("animate-rise text-xl font-bold leading-snug", event?.blocked && "text-blood-light")}>
+        <p className={cn("animate-rise text-lg font-bold leading-snug", event?.blocked && "text-blood-light")}>
           {event ? `${event.text}.` : "This is how the cards were dealt."}
         </p>
       </div>

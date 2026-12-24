@@ -4,6 +4,15 @@ One Night Ultimate Simultaneous Werewolf — a real-time browser game. Everybody
 
 Play it at https://onus-werewolf.onrender.com
 
+**Two cards each.** The host can deal everybody two cards instead of one, with four cards in the center instead of three. These are house rules:
+
+- Each card does its own night action, and the left one goes first. "Your card" in a role's text means the spot that role was dealt to.
+- At the end, your most dangerous card decides your team: a werewolf first, then an alien, then a Tanner and the other loners. Your other card then stops counting. If both are village, both powers count.
+- A shield covers one card. An artifact is for the whole player.
+- The Village Idiot moves the left cards and the right cards separately.
+
+**No scrolling.** During a game everything fits on one screen, on any phone and either way up. Long lists are split into pages.
+
 ## Requirements
 
 - Node.js 22+
@@ -111,6 +120,7 @@ Vitest in watch mode — reruns affected tests on file save.
 - `tests/unit/resolver.test.ts`: what every role does at night, and in what order
 - `tests/unit/winConditions.test.ts`: vote counting and who wins
 - `tests/unit/gameStore.test.ts`: rooms, dealing, phases, and what each player is allowed to know
+- `tests/unit/layout.test.ts`: no cards on top of each other, for every number of players and size of phone
 - `tests/unit/fuzz.test.ts`: thousands of random games, checking that no card is ever lost or doubled
 - `tests/integration/socket.test.ts`: full games over real sockets, with reconnects and kicks
 
@@ -129,6 +139,7 @@ npx playwright install --with-deps chromium
 **What's covered:**
 - `tests/e2e/lobby.spec.ts`: joining, picking cards, kicking, coming back after closing the page
 - `tests/e2e/full-game.spec.ts`: a complete 4-player game, from the lobby to the next game
+- `tests/e2e/fit.spec.ts`: games with 3 to 12 players, checking that every screen fits on 9 sizes of phone, tablet and computer
 
 To try a game by yourself, open `/dev`, on the live site or at [http://localhost:3000/dev](http://localhost:3000/dev) after `npm run dev`. It shows three players side by side, in a room of their own.
 
@@ -252,18 +263,21 @@ src/
       gameStore.ts           # Rooms in memory, and every change to them
     game/
       roles.ts               # The 44 roles, artifacts and deck rules
+      places.ts              # Names for the spots on the table, with one or two cards each
       actions.ts             # What each role may pick (used by server and browser)
       resolver.ts            # Plays out the night in wake order
       winConditions.ts       # Vote counting and who wins
   components/
     Table.tsx, Card.tsx      # The table, and cards that slide and flip
+    Pages.tsx                # A list that turns pages instead of scrolling
     Sky.tsx                  # The background, which follows the game
     lobby/                   # Players and deck picker
     game/                    # One screen per phase
   hooks/
     useSession.ts            # Name and player id, kept in localStorage
     useGame.tsx              # Connection and game state
-  lib/                       # Seat positions and small helpers
+    useFit.ts                # Makes things a bit smaller when they don't fit
+  lib/                       # Where the cards go, and small helpers
 public/icons.svg             # Role pictures
 tests/
   unit/                      # Pure logic tests (no sockets)

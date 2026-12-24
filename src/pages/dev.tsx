@@ -14,7 +14,7 @@ import { v4 as uuidv4 } from "uuid";
 import { DEV_ROOM_KEY } from "~/hooks/useDevSetup";
 import { DEV_RUN_KEY } from "~/hooks/useSession";
 
-// Change to test with more players. Remember: you need playerCount + 3 roles.
+// Change to test with more players. The cards needed grow along with it.
 const PANEL_COUNT = 3;
 
 const FRAME_W = 390;

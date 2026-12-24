@@ -20,7 +20,16 @@ describe("night order", () => {
 
 describe("decks", () => {
   it("suggests a valid deck for every group size", () => {
-    for (let n = 3; n <= 12; n++) expect(deckProblems(suggestedDeck(n), n)).toEqual([]);
+    for (let n = 3; n <= 12; n++) {
+      expect(deckProblems(suggestedDeck(n), n)).toEqual([]);
+      expect(deckProblems(suggestedDeck(n, 2), n, 2)).toEqual([]);
+    }
+  });
+
+  it("needs two cards each and a fourth in the center", () => {
+    expect(suggestedDeck(5, 1)).toHaveLength(8);
+    expect(suggestedDeck(5, 2)).toHaveLength(14);
+    expect(deckProblems(suggestedDeck(5, 1), 5, 2)).toEqual(["Add 6 more cards"]);
   });
 
   it("explains what's wrong", () => {
@@ -34,7 +43,7 @@ describe("decks", () => {
 });
 
 describe("checking picks", () => {
-  const ctx = { playerId: "a", seats: ["a", "b", "c", "d"], centerCount: 3 };
+  const ctx = { playerId: "a", seats: ["a", "b", "c", "d"], centerCount: 3, cardsEach: 1 };
   const ok = (role: RoleType, raw: unknown, teammates: string[] | null = null) => {
     const turn = turnFor(role, teammates, ctx);
     return "action" in checkAction(turn.spec, raw, turn.ctx);
@@ -88,6 +97,27 @@ describe("checking picks", () => {
     expect(allowedTargets(turnFor("TheThing", null, ctx).spec!, ctx)).toEqual(["b", "d"]);
     expect(ok("Mortician", { players: ["b", "d"] })).toBe(true);
     expect(ok("Mortician", { players: ["c"] })).toBe(false);
+  });
+
+  it("goes card by card when everybody has two", () => {
+    const two = { ...ctx, cardsEach: 2, centerCount: 4 };
+    const can = (role: RoleType, raw: unknown, teammates: string[] | null = null) => {
+      const turn = turnFor(role, teammates, two);
+      return "action" in checkAction(turn.spec, raw, turn.ctx);
+    };
+    expect(allowedTargets(turnFor("Seer", null, two).spec!, two)).toEqual(["b", "b#1", "c", "c#1", "d", "d#1"]);
+    expect(can("Seer", { centers: [2, 3] })).toBe(true);
+    expect(can("Robber", { players: ["a#1"] })).toBe(false);
+    expect(can("Witch", { players: ["a#1"], centers: [3] })).toBe(true);
+    // Whole players, not cards
+    expect(can("Oracle", { players: ["b"] })).toBe(true);
+    expect(can("Oracle", { players: ["b#1"] })).toBe(false);
+    // Two players, not two cards of the same one
+    expect(can("Troublemaker", { players: ["b", "b#1"] })).toBe(false);
+    expect(can("Troublemaker", { players: ["b", "c#1"] })).toBe(true);
+    expect(can("ParanormalInvestigator", { players: ["b", "b#1"] })).toBe(true);
+    // Neither card of somebody who's already a werewolf
+    expect(can("AlphaWolf", { players: ["b#1"] }, ["b"])).toBe(false);
   });
 
   it("survives rubbish", () => {

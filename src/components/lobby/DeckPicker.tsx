@@ -1,10 +1,10 @@
 import { Minus, Plus, Wand2 } from "lucide-react";
 import { useState } from "react";
 import {
-  CENTER_CARDS,
   MIN_PLAYERS,
   ROLE_DEFINITIONS,
   TEAM_NAMES,
+  deckSize,
   suggestedDeck,
   wakeOrder,
   type RoleSet,
@@ -26,7 +26,8 @@ export function DeckPicker() {
   const { room, isHost, emit } = useTable();
   const [set, setSet] = useState<RoleSet>("werewolf");
   const deck = room.selectedRoles;
-  const needed = Math.max(room.players.length, MIN_PLAYERS) + CENTER_CARDS;
+  const seats = Math.max(room.players.length, MIN_PLAYERS);
+  const needed = deckSize(seats, room.cardsEach);
 
   const save = (roles: RoleType[]) => emit("room:set-roles", { roles });
   const remove = (role: RoleType) => {
@@ -46,11 +47,11 @@ export function DeckPicker() {
             <b className={cn(deck.length === needed ? "text-moss" : "text-lamp-light")}>
               {deck.length} of {needed}
             </b>
-            . One each, and three for the center.
+            . {room.cardsEach === 2 ? "Two each, and four for the center." : "One each, and three for the center."}
           </p>
         </div>
         {isHost && (
-          <Button className="shrink-0 px-4 text-base" onClick={() => save(suggestedDeck(Math.max(room.players.length, MIN_PLAYERS)))}>
+          <Button className="shrink-0 px-4 text-base" onClick={() => save(suggestedDeck(seats, room.cardsEach))}>
             <Wand2 size={17} /> Pick for me
           </Button>
         )}

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { CardMove, ReportEntry } from "~/server/store/types";
 import { useTable } from "~/hooks/useGame";
 import { cn } from "~/lib/cn";
-import { playerSlot } from "~/lib/layout";
+import { placeSlot } from "~/lib/layout";
 import { Table, faceDownCards, type TableCard } from "~/components/Table";
 import { Button } from "~/components/ui";
 import { Knowledge } from "./Knowledge";
@@ -25,7 +25,7 @@ const TONE: Record<ReportEntry["tone"], string> = {
 
 /** Your own night, played back one step at a time. Nobody else sees this. */
 export function Morning() {
-  const { room, mine, me, seats, isHost, emit } = useTable();
+  const { room, mine, isHost, emit } = useTable();
   const report = mine.report ?? [];
   // -1 is a short look at the untouched table, so the first card can be seen moving
   const [step, setStep] = useState(-1);
@@ -38,21 +38,18 @@ export function Morning() {
   }, []);
 
   const cards = useMemo(() => {
-    const start = faceDownCards(seats, room.centerCount);
+    const start = faceDownCards(room);
     const now = report.slice(0, step + 1).reduce((c, e) => applyMoves(c, e.moves), start);
     return now.map((c) => ({ ...c, role: entry?.cards.find((s) => s.slot === c.slot)?.role }));
-  }, [step, report, seats.join(), room.centerCount]);
+  }, [step, report, room.players.length, room.cardsEach, room.centerCount]);
 
   return (
     <Stage
       title="Morning"
       table={
         <Table
-          players={room.players}
-          me={me}
-          centerCount={room.centerCount}
           cards={cards}
-          lit={entry ? [...entry.people.map(playerSlot), ...entry.moves.map((m) => m.to), ...entry.cards.map((c) => c.slot)] : []}
+          lit={entry ? [...entry.about.map(placeSlot), ...entry.moves.map((m) => m.to), ...entry.cards.map((c) => c.slot)] : []}
           flipDelay={entry?.moves.length ? 1000 : 150}
         />
       }
@@ -63,11 +60,11 @@ export function Morning() {
         <>
           <Knowledge />
           {isHost ? (
-            <Button look="main" className="mt-5 w-full" onClick={() => emit("game:start-day")}>
+            <Button look="main" className="mt-4 w-full" onClick={() => emit("game:start-day")}>
               Start the discussion
             </Button>
           ) : (
-            <p className="mt-5 text-center text-bone-dim">Waiting for the host to start the discussion…</p>
+            <p className="mt-3 text-center text-bone-dim">Waiting for the host to start the discussion…</p>
           )}
         </>
       ) : (
@@ -81,7 +78,7 @@ export function Morning() {
               {entry!.detail}
             </p>
           )}
-          <Button look="main" className="mt-5 w-full" onClick={() => setStep(step + 1)}>
+          <Button look="main" className="mt-4 w-full" onClick={() => setStep(step + 1)}>
             {step + 1 < report.length ? `Next (${step + 1} of ${report.length})` : "Got it"}
           </Button>
         </div>

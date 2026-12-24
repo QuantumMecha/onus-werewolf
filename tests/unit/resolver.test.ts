@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { RoleType } from "~/server/store/types";
 import { night } from "../helpers/night";
 
 const to = (...players: string[]) => ({ players });
@@ -121,14 +122,14 @@ describe("village lookers", () => {
     const n = night(["Mason", "Mason", "Beholder", "Seer", "ApprenticeTanner", "Tanner"]);
     expect(n.told("a")).toEqual([]);
     expect(n.saw("c")).toEqual(["d:Seer"]);
-    expect(n.people("e")).toEqual(["f"]);
+    expect(n.about("e")).toEqual(["f"]);
   });
 
   it("aura seer senses only what happened before her", () => {
     const n = night(["AuraSeer", "Seer", "Robber", "Drunk", "Insomniac", "Werewolf", "Villager"], {
       b: to("g"), c: to("g"), d: mid(0),
     });
-    expect(n.people("a")).toEqual(["b", "c"]);
+    expect(n.about("a")).toEqual(["b", "c"]);
   });
 
   it("empath and mortician see their neighbours' cards at the end of the night", () => {
@@ -194,7 +195,7 @@ describe("shields", () => {
     expect(n.cards[1]).toBe("Villager");
     expect(n.cards).toEqual(["Sentinel", "Villager", "Seer", "Robber", "Troublemaker", "Revealer", "Curator", "AlphaWolf"]);
     expect(n.saw("c")).toEqual([]);
-    expect(n.revealedPlayerIds.size).toBe(0);
+    expect(n.revealedPlaces.size).toBe(0);
     expect(n.artifacts.size).toBe(0);
     for (const id of "cdefgh") {
       expect(n.told(id)).toHaveLength(1);
@@ -221,15 +222,15 @@ describe("shields", () => {
 
   it("two shields can be out at once", () => {
     const n = night(["Doppelganger", "Sentinel", "Villager", "Seer"], { a: to("c"), b: to("d") }, { copy: "b" });
-    expect([...n.shieldedPlayerIds].sort()).toEqual(["c", "d"]);
+    expect([...n.shieldedPlaces].sort()).toEqual(["c", "d"]);
   });
 });
 
 describe("face-up cards and artifacts", () => {
   it("revealer hides werewolves and tanners again", () => {
-    expect([...night(["Revealer", "Seer", "Werewolf"], { a: to("b") }).revealedPlayerIds]).toEqual(["b"]);
+    expect([...night(["Revealer", "Seer", "Werewolf"], { a: to("b") }).revealedPlaces]).toEqual(["b"]);
     const wolf = night(["Revealer", "Seer", "Werewolf"], { a: to("c") });
-    expect(wolf.revealedPlayerIds.size).toBe(0);
+    expect(wolf.revealedPlaces.size).toBe(0);
     expect(wolf.saw("a")).toEqual(["c:Werewolf"]);
   });
 
@@ -260,7 +261,7 @@ describe("aliens", () => {
     const n = night(["Oracle", "Cow", "SyntheticAlien", "Leader", "Alien"], { a: to("c") });
     expect(n.told("a")).toEqual(["You asked if C was dealt an alien / The answer is yes."]);
     expect(n.told("b")).toEqual(["You checked for aliens next to you / At least one neighbour was dealt an alien."]);
-    expect(n.people("d")).toEqual(["c", "e"]);
+    expect(n.about("d")).toEqual(["c", "e"]);
     for (const id of "abd") expect(JSON.stringify(n.reports.get(id))).not.toContain("Synthetic");
     expect(night(["Cow", "Villager", "Alien", "Villager"]).told("a")).toEqual(["You checked for aliens next to you / No neighbour was dealt an alien."]);
   });
@@ -291,15 +292,15 @@ describe("doppelganger", () => {
 
   it("joins the werewolves, who never hear about it", () => {
     const n = night(["Doppelganger", "Werewolf", "Villager"], { b: mid(0) }, { copy: "b" });
-    expect(n.people("b")).toEqual([]);
-    expect(n.people("a")).toEqual(["b"]);
+    expect(n.about("b")).toEqual([]);
+    expect(n.about("a")).toEqual(["b"]);
     expect(n.saw("b")).toEqual(["0:Villager"]);
     expect(n.counts("a")).toBe("Werewolf");
   });
 
   it("joins masons, and neither they nor the minion hear about it", () => {
-    expect(night(["Doppelganger", "Mason", "Villager"], {}, { copy: "b" }).people("b")).toEqual([]);
-    expect(night(["Doppelganger", "DreamWolf", "Minion"], {}, { copy: "b" }).people("c")).toEqual([]);
+    expect(night(["Doppelganger", "Mason", "Villager"], {}, { copy: "b" }).about("b")).toEqual([]);
+    expect(night(["Doppelganger", "DreamWolf", "Minion"], {}, { copy: "b" }).about("c")).toEqual([]);
   });
 
   it("copied insomniac checks after everything has moved", () => {
@@ -335,5 +336,104 @@ describe("the public log", () => {
 
   it("gives sleepers something to read", () => {
     expect(night(["Villager", "Seer", "DreamWolf"]).lines("a")).toEqual(["You started as the Villager / You slept all night."]);
+  });
+});
+
+describe("two cards each", () => {
+  const four = { center: ["Tanner", "Drunk", "Mason", "Hunter"] as RoleType[] };
+
+  it("both of your cards act, in the usual night order", () => {
+    const n = night([["Seer", "Robber"], ["Werewolf", "Villager"], ["Prince", "Troublemaker"]], {
+      a: to("b"), "a#1": to("b"), "c#1": to("a#1", "b#1"),
+    });
+    expect(n.cards).toEqual(["Seer", "Villager", "Robber", "Werewolf", "Prince", "Troublemaker"]);
+    expect(n.lines("a")).toEqual([
+      "You started as the Seer and the Robber",
+      "You looked at B's left card / It was the Werewolf.",
+      "You robbed B's left card / Your right card is now the Werewolf.",
+    ]);
+    expect(n.told("c")).toEqual(["You swapped A's right card and B's right card"]);
+    expect(n.lines("b")).toEqual(["You started as the Werewolf and the Villager / You had nothing to pick last night."]);
+  });
+
+  it("the robber, drunk, insomniac and snatcher use the spot they were dealt to", () => {
+    const n = night([["Insomniac", "Drunk"], ["Villager", "BodySnatcher"], ["Seer", "Prince"]], {
+      "a#1": mid(3), "b#1": to("c#1"),
+    }, four);
+    expect(n.cards).toEqual(["Insomniac", "Hunter", "Villager", "Prince", "Seer", "BodySnatcher"]);
+    expect(n.told("a")).toEqual([
+      "You swapped your right card with center card 4 / You have no idea what it is now.",
+      "You looked at your left card / It hasn't changed.",
+    ]);
+    expect(n.counts("b#1")).toBe("Alien");
+    expect(n.counts("c#1")).toBe("BodySnatcher");
+    expect(n.counts("b")).toBe("Villager");
+  });
+
+  it("the witch can put a center card on either of her own", () => {
+    const n = night([["Seer", "Witch"], ["Werewolf", "Villager"], ["Prince", "Mason"]], { "a#1": { players: ["a"], centers: [0] } }, four);
+    expect(n.cards.slice(0, 2)).toEqual(["Tanner", "Witch"]);
+    expect(n.told("a")).toContain("You swapped center card 1 with your left card / Your left card is now the Tanner.");
+  });
+
+  it("a shield covers one card, and an artifact only needs one free card", () => {
+    const n = night([["Sentinel", "Curator"], ["Werewolf", "Villager"], ["Seer", "Robber"]], {
+      a: to("b"), "a#1": to("b"), c: to("b"), "c#1": to("b#1"),
+    });
+    expect([...n.shieldedPlaces]).toEqual(["b"]);
+    expect(n.artifacts.has("b")).toBe(true);
+    expect(n.told("a")[0]).toBe("You shielded B's left card / It can't be looked at or moved.");
+    expect(n.told("c")).toEqual([
+      "You tried to look at B's left card / B's left card is shielded, so nothing happened.",
+      "You robbed B's right card / Your right card is now the Villager.",
+    ]);
+  });
+
+  it("the village idiot moves left cards and right cards on their own", () => {
+    const n = night([["VillageIdiot", "Prince"], ["Seer", "Hunter"], ["Robber", "Mason"], ["Drunk", "Tanner"]], {
+      a: { direction: "left" }, d: mid(0),
+    });
+    expect(n.moves("a").filter((m) => m.includes("#")).sort()).toEqual(["b#1>c#1", "c#1>d#1", "d#1>b#1"]);
+    expect(n.cards).toEqual(["VillageIdiot", "Prince", "Drunk", "Tanner", "Seer", "Hunter", "Villager", "Mason"]);
+  });
+
+  it("finds players by either card, and leaves out your own", () => {
+    const n = night([["Beholder", "Seer"], ["Villager", "ApprenticeSeer"], ["Squire", "Werewolf"], ["DreamWolf", "MysticWolf"]]);
+    expect(n.told("a")[1]).toBe("You looked for the Seers / B was dealt one.");
+    expect(n.told("a")[2]).toBe("You looked at B's right card / It was the Apprentice Seer.");
+    expect(n.told("c")).toEqual([
+      "You looked at D's left card / It was the Dream Wolf.",
+      "You looked at D's right card / It was the Mystic Wolf.",
+    ]);
+    expect(night([["ApprenticeTanner", "Tanner"], ["Seer", "Villager"], ["Prince", "Werewolf"]]).told("a")).toEqual([
+      "You looked for the Tanner / Nobody else was dealt it.",
+    ]);
+  });
+
+  it("the alpha wolf's extra card is the fifth in the center", () => {
+    const n = night([["AlphaWolf", "Villager"], ["Seer", "Villager"], ["Prince", "Mason"]], { a: to("b") }, four);
+    expect(n.cards[2]).toBe("Werewolf");
+    expect(n.center).toEqual(["Tanner", "Drunk", "Mason", "Hunter", "Seer"]);
+    expect(n.told("a")).toEqual(["You swapped B's left card for the extra Werewolf card / The old card is in the center now."]);
+  });
+
+  it("a doppelganger's copy and P.I. change only their own card", () => {
+    const n = night([["Villager", "Doppelganger"], ["ParanormalInvestigator", "Seer"], ["Werewolf", "Prince"]], {
+      "a#1": to("c"), b: to("c#1"),
+    }, { copy: "b" });
+    expect(n.told("a")).toEqual([
+      "You copied B's left card / You became the Paranormal Investigator.",
+      "You looked at C's left card / It was the Werewolf.",
+      "You became a Werewolf / So you stopped investigating.",
+    ]);
+    expect(n.counts("a")).toBe("Villager");
+    expect(n.counts("a#1")).toBe("Werewolf");
+    expect(n.counts("b")).toBe("ParanormalInvestigator");
+  });
+
+  it("says it nicely when both cards are the same, or both slept", () => {
+    const n = night([["Villager", "Villager"], ["Hunter", "Prince"], ["Seer", "Werewolf"]]);
+    expect(n.lines("a")).toEqual(["You started as the Villager, twice / You slept all night."]);
+    expect(n.lines("b")).toEqual(["You started as the Hunter and the Prince / You slept all night."]);
   });
 });

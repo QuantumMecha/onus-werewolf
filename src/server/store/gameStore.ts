@@ -1,6 +1,7 @@
 import type {
   Card,
   GameRoom,
+  HandCard,
   Player,
   PrivateState,
   RoleType,
@@ -12,13 +13,15 @@ import {
   teammatesOf,
   turnFor,
 } from "../game/actions";
+import { CARDS_EACH, allPlaces, ownerOf, placesOf, type CardsEach } from "../game/places";
 import { resolveNight } from "../game/resolver";
 import {
   ALL_ARTIFACTS,
-  CENTER_CARDS,
   MAX_PLAYERS,
   ROLE_MAP,
+  centerCards,
   deckProblems,
+  deckSize,
   isAlien,
 } from "../game/roles";
 import { countVotes, finalRoles, judge } from "../game/winConditions";
@@ -77,8 +80,8 @@ const freshGame = () => ({
   copied: null,
   reports: new Map(),
   nightLog: [],
-  shieldedPlayerIds: new Set<string>(),
-  revealedPlayerIds: new Set<string>(),
+  shieldedPlaces: new Set<string>(),
+  revealedPlaces: new Set<string>(),
   revealedCenterIndices: new Set<number>(),
   artifacts: new Map(),
   discussionEndTime: null,
@@ -101,6 +104,7 @@ export function createRoom(hostId: string, hostName: string, socketId: string): 
     selectedRoles: [],
     phase: "lobby",
     discussionMinutes: 5,
+    cardsEach: 1,
     ...freshGame(),
     createdAt: Date.now(),
   };
@@ -184,7 +188,7 @@ export function kickPlayer(room: GameRoom, hostId: string, targetId: string): Ou
 export function setSelectedRoles(room: GameRoom, hostId: string, roles: unknown): Outcome {
   if (room.hostId !== hostId) return fail("Only the host can do that");
   if (room.phase !== "lobby") return fail("The game has already started");
-  if (!Array.isArray(roles) || roles.length > MAX_PLAYERS + CENTER_CARDS + 5) {
+  if (!Array.isArray(roles) || roles.length > deckSize(MAX_PLAYERS, 2) + 5) {
     return fail("That deck isn't valid");
   }
   if (!roles.every((r) => ROLE_MAP.has(r))) return fail("That deck has an unknown role");
@@ -200,6 +204,14 @@ export function setDiscussionMinutes(room: GameRoom, hostId: string, minutes: un
   return done;
 }
 
+export function setCardsEach(room: GameRoom, hostId: string, cards: unknown): Outcome {
+  if (room.hostId !== hostId) return fail("Only the host can do that");
+  if (room.phase !== "lobby") return fail("The game has already started");
+  if (!CARDS_EACH.includes(cards as CardsEach)) return fail("Everybody gets one or two cards");
+  room.cardsEach = cards as CardsEach;
+  return done;
+}
+
 // ─── Dealing ──────────────────────────────────────────────────────────────────
 
 export function startGame(room: GameRoom, hostId: string): Outcome {
@@ -208,21 +220,21 @@ export function startGame(room: GameRoom, hostId: string): Outcome {
 
   const offline = [...room.players.values()].find((p) => !p.isConnected);
   if (offline) return fail(`${offline.name} is offline. Wait for them or remove them`);
-  const [problem] = deckProblems(room.selectedRoles, room.players.size);
+  const [problem] = deckProblems(room.selectedRoles, room.players.size, room.cardsEach);
   if (problem) return fail(problem);
 
   deal(room, shuffle(room.selectedRoles));
   return done;
 }
 
-/** Hands out roles in order: one for each player, then the center. */
+/** Hands out roles in order: seat by seat, then the center. */
 export function deal(room: GameRoom, roles: RoleType[]): void {
   Object.assign(room, freshGame());
   const cards: Card[] = roles.map((role, id) => ({ id, role }));
-  const seats = [...room.players.keys()];
+  const places = allPlaces([...room.players.keys()], room.cardsEach);
 
-  seats.forEach((id, i) => room.dealtCards.set(id, cards[i]!));
-  room.dealtCenter = cards.slice(seats.length);
+  places.forEach((place, i) => room.dealtCards.set(place, cards[i]!));
+  room.dealtCenter = cards.slice(places.length);
   // The Alpha Wolf brings an extra Werewolf card along
   if (roles.includes("AlphaWolf")) room.dealtCenter.push({ id: cards.length, role: "Werewolf" });
 
@@ -233,53 +245,72 @@ export function deal(room: GameRoom, roles: RoleType[]): void {
 
 // ─── Night ────────────────────────────────────────────────────────────────────
 
-/** The role a player is acting as: the one they were dealt, or the one they copied. */
-function roleNow(room: GameRoom, playerId: string): RoleType | null {
-  if (room.copied?.copierId === playerId) return room.copied.role;
-  return room.dealtCards.get(playerId)?.role ?? null;
+/** The role a card acts as: the one that was dealt, or the one it copied. */
+function roleAt(room: GameRoom, place: string): RoleType {
+  return room.copied?.by === place ? room.copied.role : room.dealtCards.get(place)!.role;
 }
 
-function teammates(room: GameRoom, playerId: string): string[] | null {
-  const role = roleNow(room, playerId);
-  const dealt = new Map([...room.dealtCards].map(([id, card]) => [id, card.role]));
-  return role && teammatesOf(playerId, role, dealt);
+function teammates(room: GameRoom, place: string): string[] | null {
+  const dealt = new Map([...room.dealtCards].map(([p, card]) => [p, card.role]));
+  return teammatesOf(ownerOf(place), roleAt(room, place), dealt);
 }
 
-/** What a player has to decide right now. */
-const currentTurn = (room: GameRoom, playerId: string) =>
-  turnFor(roleNow(room, playerId)!, teammates(room, playerId), {
-    playerId,
+const handOf = (room: GameRoom, playerId: string) =>
+  placesOf(playerId, room.cardsEach).filter((place) => room.dealtCards.has(place));
+
+/** The card a player has to pick for now, from left to right. */
+const nextCard = (room: GameRoom, playerId: string) =>
+  handOf(room, playerId).find((place) => !room.nightActions.has(place));
+
+/** What a player has to decide for one of their cards. */
+const turnAt = (room: GameRoom, place: string) =>
+  turnFor(roleAt(room, place), teammates(room, place), {
+    playerId: ownerOf(place),
     seats: [...room.players.keys()],
     centerCount: room.dealtCenter.length,
+    cardsEach: room.cardsEach,
   });
 
-const mustCopyFirst = (room: GameRoom, playerId: string) =>
-  room.dealtCards.get(playerId)?.role === "Doppelganger" && room.copied?.copierId !== playerId;
+const mustCopyFirst = (room: GameRoom, place: string) =>
+  room.dealtCards.get(place)!.role === "Doppelganger" && room.copied?.by !== place;
 
-export function submitNightAction(room: GameRoom, playerId: string, raw: unknown): Outcome {
+/** How many picks somebody has sent in so far. The Doppelganger's copy is one too. */
+const turnsTaken = (room: GameRoom, playerId: string) =>
+  handOf(room, playerId).filter((place) => room.nightActions.has(place)).length +
+  (room.copied && ownerOf(room.copied.by) === playerId ? 1 : 0);
+
+export function submitNightAction(
+  room: GameRoom,
+  playerId: string,
+  raw: unknown,
+  turn: unknown = turnsTaken(room, playerId)
+): Outcome {
   if (room.phase !== "night-action") return fail("The night is over");
-  if (!room.dealtCards.has(playerId)) return fail("You aren't in this game");
-  if (room.nightActions.has(playerId)) return fail("You already made your move");
+  if (!room.players.has(playerId)) return fail("You aren't in this game");
+  const place = nextCard(room, playerId);
+  // A double tap must not answer the next question as well
+  if (place && turn !== turnsTaken(room, playerId)) return done;
+  if (!place) return fail("You already made your move");
 
-  const { spec, ctx } = currentTurn(room, playerId);
+  const { spec, ctx } = turnAt(room, place);
   const checked = checkAction(spec, raw, ctx);
   if ("error" in checked) return fail(checked.error);
 
   // The Doppelganger finds out who they are straight away, then takes a second turn as that role
-  if (mustCopyFirst(room, playerId)) {
-    const target = checked.action.players[0]!;
-    room.copied = { copierId: playerId, playerId: target, role: room.dealtCards.get(target)!.role };
+  if (mustCopyFirst(room, place)) {
+    const from = checked.action.players[0]!;
+    room.copied = { by: place, from, role: room.dealtCards.get(from)!.role };
     return done;
   }
 
-  room.nightActions.set(playerId, checked.action);
-  if (room.nightActions.size === room.players.size) endNight(room);
+  room.nightActions.set(place, checked.action);
+  if (room.nightActions.size === room.dealtCards.size) endNight(room);
   return done;
 }
 
 export function isNightStalled(room: GameRoom): boolean {
   if (room.phase !== "night-action") return false;
-  return [...room.players.values()].every((p) => !p.isConnected || room.nightActions.has(p.id));
+  return [...room.players.values()].every((p) => !p.isConnected || !nextCard(room, p.id));
 }
 
 /** Lets the host move on when the only missing moves belong to players who dropped out. */
@@ -287,8 +318,9 @@ export function continueNight(room: GameRoom, hostId: string): Outcome {
   if (room.hostId !== hostId) return fail("Only the host can do that");
   if (!isNightStalled(room)) return fail("Somebody is still choosing");
   for (const id of room.players.keys()) {
-    while (room.phase === "night-action" && !room.nightActions.has(id)) {
-      const { spec, ctx } = currentTurn(room, id);
+    let place: string | undefined;
+    while (room.phase === "night-action" && (place = nextCard(room, id))) {
+      const { spec, ctx } = turnAt(room, place);
       submitNightAction(room, id, autoAction(spec, ctx));
     }
   }
@@ -299,6 +331,7 @@ function endNight(room: GameRoom): void {
   const outcome = resolveNight({
     seats: [...room.players.keys()],
     names: new Map([...room.players.values()].map((p) => [p.id, p.name])),
+    cardsEach: room.cardsEach,
     playerCards: room.dealtCards,
     centerCards: room.dealtCenter,
     actions: room.nightActions,
@@ -368,7 +401,7 @@ export function resetGame(room: GameRoom, hostId: string): Outcome {
 export function serializeRoom(room: GameRoom): SerializableGameRoom {
   const isDay = room.phase === "day" || room.phase === "vote" || room.phase === "result";
   const list = (cards: Map<string, Card>) =>
-    [...cards].map(([playerId, card]) => ({ playerId, card }));
+    [...cards].map(([place, card]) => ({ place, card }));
 
   return {
     code: room.code,
@@ -381,19 +414,20 @@ export function serializeRoom(room: GameRoom): SerializableGameRoom {
       isHost: p.id === room.hostId,
     })),
     selectedRoles: room.selectedRoles,
-    centerCount: room.dealtCenter.length || CENTER_CARDS,
+    cardsEach: room.cardsEach,
+    centerCount: room.dealtCenter.length || centerCards(room.cardsEach),
     nightStalled: isNightStalled(room),
     discussionMinutes: room.discussionMinutes,
     now: Date.now(),
     discussionEndTime: room.discussionEndTime,
     voteEndTime: room.voteEndTime,
     votesSubmittedCount: room.votes.size,
-    shieldedPlayerIds: isDay ? [...room.shieldedPlayerIds] : [],
+    shieldedPlaces: isDay ? [...room.shieldedPlaces] : [],
     artifactPlayerIds: isDay ? [...room.artifacts.keys()] : [],
-    revealedPlayers: isDay
-      ? [...room.revealedPlayerIds].map((playerId) => ({
-          playerId,
-          role: room.playerCards.get(playerId)!.role,
+    revealedPlaces: isDay
+      ? [...room.revealedPlaces].map((place) => ({
+          place,
+          role: room.playerCards.get(place)!.role,
         }))
       : [],
     revealedCenter: isDay
@@ -422,12 +456,20 @@ export function serializeRoom(room: GameRoom): SerializableGameRoom {
 export function privateState(room: GameRoom, playerId: string): PrivateState {
   const isNight = room.phase === "night-action";
   const isDay = room.phase === "day" || room.phase === "vote" || room.phase === "result";
-  const copied = room.copied?.copierId === playerId ? room.copied : null;
+  const hand = handOf(room, playerId).map((place): HandCard => {
+    const { from, role } = room.copied?.by === place ? room.copied : {};
+    return {
+      place,
+      role: room.dealtCards.get(place)!.role,
+      copied: from && role ? { place: from, role } : null,
+      teammates: teammates(room, place),
+      done: room.nightActions.has(place),
+    };
+  });
   return {
-    role: room.dealtCards.get(playerId)?.role ?? null,
-    copied: copied && { playerId: copied.playerId, role: copied.role },
-    teammates: teammates(room, playerId),
-    hasSubmitted: room.nightActions.has(playerId),
+    hand,
+    turn: turnsTaken(room, playerId),
+    hasSubmitted: hand.length > 0 && hand.every((card) => card.done),
     report: isNight ? null : (room.reports.get(playerId) ?? null),
     artifact: isDay ? (room.artifacts.get(playerId) ?? null) : null,
     hasVoted: room.votes.has(playerId),

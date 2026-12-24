@@ -8,30 +8,57 @@ import type {
   TeamType,
 } from "../store/types";
 import { neighborsOf } from "./actions";
+import { ownerOf } from "./places";
 import { ARTIFACT_DEFINITIONS, getRoleDefinition, isAlien, isWerewolf } from "./roles";
 
 export interface VoteInput {
   /** Player ids in seating order. */
   seats: string[];
+  /** By place. */
   playerCards: Map<string, Card>;
   artifacts: Map<string, ArtifactType>;
   votes: Map<string, string | null>;
 }
 
-/** What a card in front of a player really counts as at the end of the game. */
-export function finalRole(card: Card, artifact?: ArtifactType): RoleType {
-  return (artifact && ARTIFACT_DEFINITIONS[artifact].becomes) ?? card.as ?? card.role;
+/** Which of two cards decides who you are: the more dangerous one. Equals go to the first. */
+const DANGER: ((role: RoleType) => boolean)[] = [
+  isWerewolf,
+  isAlien,
+  (r) => r === "SyntheticAlien",
+  (r) => r === "Tanner",
+  (r) => getRoleDefinition(r).team !== "village",
+  // Every alien voting for the Leader ends the game, so that can't go unnoticed
+  (r) => r === "Leader",
+  () => true,
+];
+
+/**
+ * What a player's cards make of them, main role first. A dangerous card is all
+ * you are, but the powers of two village cards both work.
+ */
+export function rolesOf(cards: RoleType[]): RoleType[] {
+  const main = DANGER.map((test) => cards.find(test)).find((r) => r)!;
+  if (getRoleDefinition(main).team !== "village") return [main];
+  const at = cards.indexOf(main);
+  return [main, ...cards.filter((_, i) => i !== at)];
 }
 
-/** Everybody's role once the votes are in. A werewolf's vote turns the Cursed into one of them. */
-export function finalRoles({ seats, playerCards, artifacts, votes }: VoteInput): Map<string, RoleType> {
-  const roles = new Map(seats.map((id) => [id, finalRole(playerCards.get(id)!, artifacts.get(id))]));
+/** Everybody's roles once the votes are in. A werewolf's vote turns the Cursed into one of them. */
+export function finalRoles({ seats, playerCards, artifacts, votes }: VoteInput): Map<string, RoleType[]> {
+  const roles = new Map(
+    seats.map((id) => {
+      const artifact = artifacts.get(id);
+      const becomes = artifact && ARTIFACT_DEFINITIONS[artifact].becomes;
+      const cards = [...playerCards].filter(([place]) => ownerOf(place) === id).map(([, c]) => c.as ?? c.role);
+      return [id, becomes ? [becomes] : rolesOf(cards)];
+    })
+  );
   const bitten = seats.filter(
     (id) =>
-      roles.get(id) === "Cursed" &&
-      seats.some((voter) => isWerewolf(roles.get(voter)!) && votes.get(voter) === id)
+      roles.get(id)!.includes("Cursed") &&
+      seats.some((voter) => isWerewolf(roles.get(voter)![0]!) && votes.get(voter) === id)
   );
-  for (const id of bitten) roles.set(id, "Werewolf");
+  for (const id of bitten) roles.set(id, ["Werewolf"]);
   return roles;
 }
 
@@ -51,12 +78,12 @@ export function countVotes(input: VoteInput, roles = finalRoles(input)): Elimina
   for (const id of seats) {
     if (artifacts.get(id) === "Shield") guarded.add(id);
     const vote = votes.get(id);
-    if (roles.get(id) === "Bodyguard" && vote) guarded.add(vote);
+    if (roles.get(id)!.includes("Bodyguard") && vote) guarded.add(vote);
   }
 
   const tally = new Map<string, number>();
   for (const target of votes.values()) {
-    if (!target || guarded.has(target) || roles.get(target) === "Prince") continue;
+    if (!target || guarded.has(target) || roles.get(target)!.includes("Prince")) continue;
     tally.set(target, (tally.get(target) ?? 0) + 1);
   }
 
@@ -65,7 +92,7 @@ export function countVotes(input: VoteInput, roles = finalRoles(input)): Elimina
   let doomed: string[] = [];
   if (counts[0] !== undefined && counts[0] >= 2) {
     doomed = withVotes(counts[0]);
-    if (doomed.length === 1 && counts[1] !== undefined && isThreeWay([...roles.values()])) {
+    if (doomed.length === 1 && counts[1] !== undefined && isThreeWay([...roles.values()].flat())) {
       doomed.push(...withVotes(counts[1]));
     }
   }
@@ -73,7 +100,7 @@ export function countVotes(input: VoteInput, roles = finalRoles(input)): Elimina
   const dead: Elimination[] = doomed.map((playerId) => ({ playerId, cause: "vote" }));
   // A dying Hunter takes their pick along, who may be a Hunter too
   for (const { playerId } of dead) {
-    if (roles.get(playerId) !== "Hunter") continue;
+    if (!roles.get(playerId)!.includes("Hunter")) continue;
     const shot = votes.get(playerId);
     if (shot && !guarded.has(shot) && !dead.some((d) => d.playerId === shot)) {
       dead.push({ playerId: shot, cause: "hunter" });
@@ -89,7 +116,7 @@ export function judge(
 ): GameResult {
   const { seats, artifacts, votes } = input;
   const dead = new Set(eliminated.map((e) => e.playerId));
-  const has = (test: (r: RoleType) => boolean) => seats.filter((id) => test(roles.get(id)!));
+  const has = (test: (r: RoleType) => boolean) => seats.filter((id) => roles.get(id)!.some(test));
   const died = (ids: string[]) => ids.some((id) => dead.has(id));
   const is = (role: RoleType) => (r: RoleType) => r === role;
 
@@ -101,7 +128,7 @@ export function judge(
   const leaders = has(is("Leader"));
 
   const feud = groobs.length > 0 && zerbs.length > 0;
-  const threeWay = isThreeWay([...roles.values()]);
+  const threeWay = isThreeWay([...roles.values()].flat());
   const wolfDied = died(wolves);
   const alienDied = died(aliens);
   const tannerDied = died(tanners);
@@ -149,7 +176,7 @@ export function judge(
   // ── Each player ──────────────────────────────────────────────────────────────
 
   const verdict = (id: string): { team: TeamType; won: boolean; reason: string } => {
-    const role = roles.get(id)!;
+    const role = roles.get(id)![0]!;
     const team = getRoleDefinition(role).team;
     const own = (won: boolean, yes: string, no: string, t: TeamType = team) => ({
       team: t,
@@ -217,13 +244,13 @@ export function judge(
       const betrayed = seats.some((o) => o !== id && base.get(o)!.team === v.team && dead.has(o));
       return {
         playerId: id,
-        role: roles.get(id)!,
+        role: roles.get(id)![0]!,
         team: v.team,
         won: betrayed,
         reason: betrayed ? "Betrayed their team: a teammate died" : "No teammate died to betray",
       };
     }
-    return { playerId: id, role: roles.get(id)!, ...v };
+    return { playerId: id, role: roles.get(id)![0]!, ...v };
   });
 
   // ── The headline ─────────────────────────────────────────────────────────────

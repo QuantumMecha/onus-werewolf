@@ -53,7 +53,7 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
     wake: "2-B",
     max: 1,
     description:
-      "See the other werewolves, then swap the extra center Werewolf card with another player's card. Adds a fourth center card.",
+      "See the other werewolves, then swap the extra center Werewolf card with another player's card. Adds an extra center card.",
   },
   {
     type: "MysticWolf",
@@ -498,10 +498,17 @@ export const TEAM_NAMES: Record<TeamType, string> = {
 
 export const MIN_PLAYERS = 3;
 export const MAX_PLAYERS = 12;
-export const CENTER_CARDS = 3;
+/** Three in the center, or four when everybody gets two cards. */
+export const centerCards = (cardsEach: number) => 2 + cardsEach;
+/** How many cards a game needs, without the Alpha Wolf's extra one. */
+export const deckSize = (playerCount: number, cardsEach: number) =>
+  playerCount * cardsEach + centerCards(cardsEach);
+/** Where the Alpha Wolf's extra Werewolf card starts: after the normal center cards. */
+export const extraWolfIndex = (roles: RoleType[], centerCount: number) =>
+  roles.includes("AlphaWolf") ? centerCount - 1 : null;
 
 /** Everything that stops this deck from being played. Empty = good to go. */
-export function deckProblems(roles: RoleType[], playerCount: number): string[] {
+export function deckProblems(roles: RoleType[], playerCount: number, cardsEach = 1): string[] {
   const count = (r: RoleType) => roles.filter((x) => x === r).length;
   const problems: string[] = [];
 
@@ -509,7 +516,7 @@ export function deckProblems(roles: RoleType[], playerCount: number): string[] {
     const more = MIN_PLAYERS - playerCount;
     problems.push(`Wait for ${more} more player${more === 1 ? "" : "s"}`);
   }
-  const diff = playerCount + CENTER_CARDS - roles.length;
+  const diff = deckSize(playerCount, cardsEach) - roles.length;
   if (diff > 0) problems.push(`Add ${diff} more card${diff === 1 ? "" : "s"}`);
   if (diff < 0) problems.push(`Remove ${-diff} card${diff === -1 ? "" : "s"}`);
   if (!roles.some((r) => isWerewolf(r) || isAlien(r))) {
@@ -523,13 +530,15 @@ export function deckProblems(roles: RoleType[], playerCount: number): string[] {
 }
 
 /** A balanced starter deck, so a host can start without knowing every role. */
-export function suggestedDeck(playerCount: number): RoleType[] {
+export function suggestedDeck(playerCount: number, cardsEach = 1): RoleType[] {
   const order: RoleType[] = [
     "Werewolf", "Werewolf", "Seer", "Robber", "Troublemaker", "Villager",
     "Insomniac", "Tanner", "Drunk", "Minion", "Hunter", "Mason", "Mason",
-    "Bodyguard", "Witch",
+    "Bodyguard", "Witch", "MysticWolf", "ApprenticeSeer", "Sentinel", "Villager", "Revealer",
+    "VillageIdiot", "ParanormalInvestigator", "DreamWolf", "Curator", "Prince", "Cursed",
+    "Villager", "Beholder",
   ];
-  const deck = order.slice(0, playerCount + CENTER_CARDS);
+  const deck = order.slice(0, deckSize(playerCount, cardsEach));
   // Never leave half a pair of Masons
   if (deck.filter((r) => r === "Mason").length === 1) deck[deck.indexOf("Mason")] = "Villager";
   return deck;

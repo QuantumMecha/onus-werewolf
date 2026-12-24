@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { countVotes, finalRoles, judge } from "~/server/game/winConditions";
+import { countVotes, finalRoles, judge, rolesOf } from "~/server/game/winConditions";
 import type { ArtifactType, RoleType } from "~/server/store/types";
 import { LETTERS } from "../helpers/night";
 
 /** `votes` is one letter per player: "bba" means a→b, b→b… and "-" is no vote. */
-function game(roles: RoleType[], votes: string, artifacts: Record<string, ArtifactType> = {}) {
+function game(roles: (RoleType | [RoleType, RoleType])[], votes: string, artifacts: Record<string, ArtifactType> = {}) {
   const seats = LETTERS.slice(0, roles.length);
   const input = {
     seats,
-    playerCards: new Map(seats.map((id, i) => [id, { id: i, role: roles[i]! }])),
+    playerCards: new Map(
+      seats.flatMap((id, i) => [roles[i]!].flat().map((role, j) => [j ? `${id}#${j}` : id, { id: i * 2 + j, role }] as const))
+    ),
     artifacts: new Map(Object.entries(artifacts)),
     votes: new Map(seats.map((id, i) => [id, votes[i] === "-" ? null : votes[i]!])),
   };
@@ -156,6 +158,52 @@ describe("loners", () => {
   it("blob wins if it and both neighbours live, as an extra winner", () => {
     expect(game(["Blob", "Villager", "Werewolf", "Villager"], "cacb").winners).toBe("abd");
     expect(game(["Blob", "Villager", "Werewolf", "Villager"], "bcbb").winners).toBe("c");
+  });
+});
+
+describe("two cards each", () => {
+  it("the most dangerous card decides who you are", () => {
+    const main = (a: RoleType, b: RoleType) => {
+      expect(rolesOf([b, a])[0]).toBe(rolesOf([a, b])[0]);
+      return rolesOf([a, b])[0];
+    };
+    expect(main("Werewolf", "Alien")).toBe("Werewolf");
+    expect(main("Alien", "Tanner")).toBe("Alien");
+    expect(main("DreamWolf", "Prince")).toBe("DreamWolf");
+    expect(main("SyntheticAlien", "Tanner")).toBe("SyntheticAlien");
+    expect(main("Tanner", "Minion")).toBe("Tanner");
+    expect(main("Minion", "Seer")).toBe("Minion");
+    expect(main("Blob", "Villager")).toBe("Blob");
+    expect(main("Leader", "Hunter")).toBe("Leader");
+  });
+
+  it("the other card stops counting next to a dangerous one", () => {
+    // A Prince can't be voted out, but this one is a werewolf
+    expect(game([["Prince", "Werewolf"], ["Seer", "Drunk"], ["Villager", "Robber"]], "baa").winners).toBe("bc");
+    expect(game([["Werewolf", "Hunter"], "Seer", "Villager"], "baa").dead).toBe("a");
+    expect(rolesOf(["Minion", "Tanner"])).toEqual(["Tanner"]);
+  });
+
+  it("both village cards count", () => {
+    expect(game([["Seer", "Prince"], ["Werewolf", "Drunk"], "Villager"], "baa").dead).toBe("");
+    expect(game([["Seer", "Hunter"], ["Drunk", "Werewolf"], "Villager"], "baa").dead).toBe("ab");
+    expect(game([["Hunter", "Bodyguard"], "Werewolf", "Villager", "Seer"], "baba").dead).toBe("a");
+  });
+
+  it("a werewolf is found on either side", () => {
+    expect(game([["Seer", "Robber"], ["Drunk", "Werewolf"], ["Villager", "Minion"]], "bab").winners).toBe("a");
+    expect(game([["Seer", "Robber"], ["Drunk", "Werewolf"], ["Villager", "Minion"]], "caa").winners).toBe("bc");
+  });
+
+  it("a cursed on either side turns, unless something worse is next to it", () => {
+    const g = game([["Werewolf", "Seer"], ["Villager", "Cursed"], ["Tanner", "Cursed"]], "bab");
+    expect(g.outcomes.map((o) => o.role)).toEqual(["Werewolf", "Werewolf", "Tanner"]);
+    expect(game([["Werewolf", "Seer"], "Villager", ["Tanner", "Cursed"]], "cab").outcomes[2]!.role).toBe("Tanner");
+  });
+
+  it("an artifact that makes you somebody replaces both cards", () => {
+    const g = game([["Werewolf", "Tanner"], ["Seer", "Prince"], "Villager"], "baa", { a: "BrandOfVillager" });
+    expect(g.outcomes[0]).toMatchObject({ role: "Villager", team: "village" });
   });
 });
 

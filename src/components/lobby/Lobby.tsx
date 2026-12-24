@@ -2,6 +2,7 @@ import { Check, Copy, Crown, LogOut, Minus, Plus, UserX, WifiOff } from "lucide-
 import { useRouter } from "next/router";
 import { useState } from "react";
 import { MAX_PLAYERS, deckProblems } from "~/server/game/roles";
+import { cn } from "~/lib/cn";
 import { useTable } from "~/hooks/useGame";
 import { Button } from "~/components/ui";
 import { DeckPicker } from "./DeckPicker";
@@ -14,7 +15,7 @@ export function Lobby() {
 
   const offline = players.find((p) => !p.isConnected);
   const problem =
-    deckProblems(room.selectedRoles, players.length)[0] ??
+    deckProblems(room.selectedRoles, players.length, room.cardsEach)[0] ??
     (offline ? `${offline.name} is offline. Wait, or remove them` : null);
 
   async function invite() {
@@ -108,6 +109,31 @@ export function Lobby() {
                     onClick={() => emit("game:set-timer", { minutes: room.discussionMinutes + by })}
                   >
                     <Sign size={18} />
+                  </Button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="mt-5 flex items-center justify-between gap-3">
+            <p>
+              <b>Cards each</b>
+              <br />
+              <span className="leading-snug text-bone-dim">
+                {room.cardsEach === 2 ? "Two each, four in the center" : "One each, three in the center"}
+              </span>
+            </p>
+            {isHost && (
+              <div className="flex gap-2">
+                {([1, 2] as const).map((cards) => (
+                  <Button
+                    key={cards}
+                    aria-label={cards === 1 ? "One card each" : "Two cards each"}
+                    aria-pressed={room.cardsEach === cards}
+                    className={cn("px-4", room.cardsEach === cards && "border-lamp-light bg-ink-600 ring-2 ring-lamp-light")}
+                    onClick={() => emit("game:set-cards", { cards })}
+                  >
+                    {cards}
                   </Button>
                 ))}
               </div>

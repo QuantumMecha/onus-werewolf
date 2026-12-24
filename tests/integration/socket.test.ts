@@ -55,7 +55,7 @@ async function startNight(count = 3) {
   const t = await table(count);
   t.host.socket.emit("room:set-roles", { roles: DECK });
   t.host.socket.emit("room:start-game");
-  await until(() => t.all.every((p) => p.mine?.role));
+  await until(() => t.all.every((p) => p.mine?.hand.length));
   return t;
 }
 
@@ -86,7 +86,7 @@ describe("a game over the wire", () => {
     await until(() => all.every((p) => p.room!.result));
     expect(host.room!.result!.eliminated).toEqual([]);
     host.socket.emit("game:reset");
-    await until(() => all.every((p) => p.room!.phase === "lobby" && p.mine!.role === null));
+    await until(() => all.every((p) => p.room!.phase === "lobby" && p.mine!.hand.length === 0));
   });
 
   it("keeps everybody's role to themselves", async () => {
@@ -101,9 +101,38 @@ describe("a game over the wire", () => {
     const { all } = await startNight();
     const me = all[0]!;
     me.socket.emit("game:night-action", { action: { players: [me.id, me.id, "x"] } });
-    const passive = turnFor(me.mine!.role!, me.mine!.teammates, { playerId: me.id, seats: all.map((p) => p.id), centerCount: 3 }).spec === null;
+    const passive = turnFor(me.mine!.hand[0]!.role, me.mine!.hand[0]!.teammates, {
+      playerId: me.id, seats: all.map((p) => p.id), centerCount: 3, cardsEach: 1,
+    }).spec === null;
     await until(() => (passive ? me.mine!.hasSubmitted : me.errors.length));
     expect(me.room!.phase).toBe("night-action");
+  });
+
+  it("deals two cards each, and a double tap doesn't use up the second", async () => {
+    const { all, host } = await table();
+    host.socket.emit("game:set-cards", { cards: 2 });
+    host.socket.emit("room:set-roles", {
+      roles: ["Werewolf", "Villager", "Villager", "Villager", "Hunter", "Tanner", "Prince", "Cursed", "Bodyguard", "DreamWolf"],
+    });
+    host.socket.emit("room:start-game");
+    await until(() => all.every((p) => p.mine?.hand.length === 2));
+    expect(host.room!.centerCount).toBe(4);
+    const pass = { players: [], centers: [] };
+    host.socket.emit("game:night-action", { action: pass, turn: 0 });
+    host.socket.emit("game:night-action", { action: pass, turn: 0 });
+    await until(() => host.mine!.turn === 1);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(host.mine).toMatchObject({ turn: 1, hasSubmitted: false });
+    host.socket.emit("game:night-action", { action: pass, turn: 1 });
+    await until(() => host.mine!.hasSubmitted);
+    expect(host.errors).toEqual([]);
+  });
+
+  it("refuses a player id that could be mistaken for a card", async () => {
+    const p = await person("x");
+    p.socket.emit("room:create", { playerId: "x#1", name: "X" });
+    await until(() => p.errors.length);
+    expect(p.room).toBeNull();
   });
 
   it("ignores people who aren't the host", async () => {
@@ -117,13 +146,13 @@ describe("a game over the wire", () => {
 describe("dropping out", () => {
   it("gives you your role and report back when you return", async () => {
     const { all, code } = await startNight();
-    const role = all[1]!.mine!.role;
+    const role = all[1]!.mine!.hand[0]!.role;
     all[1]!.socket.disconnect();
     await until(() => all[0]!.room!.players[1]!.isConnected === false);
     const back = await person("p2");
     back.socket.emit("room:join", { playerId: "p2", name: "P2", roomCode: code });
     await until(() => back.mine);
-    expect(back.mine!.role).toBe(role);
+    expect(back.mine!.hand[0]!.role).toBe(role);
     await until(() => all[0]!.room!.players[1]!.isConnected);
   });
 

@@ -1,4 +1,5 @@
 import type { Config } from "tailwindcss";
+import plugin from "tailwindcss/plugin";
 
 export default {
   content: ["./src/**/*.{js,ts,jsx,tsx}"],
@@ -36,5 +37,10 @@ export default {
       },
     },
   },
-  plugins: [],
+  plugins: [
+    // Little height: a small phone, or any phone on its side
+    plugin(({ addVariant }) => addVariant("low", "@media (max-height: 700px)")),
+    // Only a phone on its side
+    plugin(({ addVariant }) => addVariant("short", "@media (orientation: landscape) and (max-height: 560px)")),
+  ],
 } satisfies Config;

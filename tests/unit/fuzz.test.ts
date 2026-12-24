@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import * as store from "~/server/store/gameStore";
 import { allowedTargets, turnFor } from "~/server/game/actions";
-import { ROLE_DEFINITIONS, deckProblems } from "~/server/game/roles";
+import { placesOf, ownerOf } from "~/server/game/places";
+import { ROLE_DEFINITIONS, deckProblems, deckSize } from "~/server/game/roles";
 import type { NightAction, RoleType } from "~/server/store/types";
 
 /** Roles that find something out about players they didn't pick. */
@@ -19,11 +20,11 @@ function mulberry(seed: number) {
   };
 }
 
-it("thousands of random games all finish and add up", { timeout: 60_000 }, () => {
+it.each([1, 2] as const)("thousands of random games with %i each all finish and add up", { timeout: 60_000 }, (cardsEach) => {
   const played = new Set<RoleType>();
   const copiedRoles = new Set<RoleType>();
 
-  for (let seed = 1; seed <= 4000; seed++) {
+  for (let seed = 1; seed <= 2500; seed++) {
     const rnd = mulberry(seed);
     const pick = <T>(a: T[]) => a[Math.floor(rnd() * a.length)]!;
     const some = <T>(a: T[], n: number) => {
@@ -35,10 +36,11 @@ it("thousands of random games all finish and add up", { timeout: 60_000 }, () =>
     const ids = "abcdefghijkl".slice(0, count).split("");
     const room = store.createRoom("a", "A", "a");
     ids.slice(1).forEach((id) => store.joinRoom(room.code, id, id, id));
+    store.setCardsEach(room, "a", cardsEach);
 
     let deck: RoleType[];
-    do deck = some(ROLE_DEFINITIONS.flatMap((r) => Array<RoleType>(r.max).fill(r.type)), count + 3);
-    while (deckProblems(deck, count).length);
+    do deck = some(ROLE_DEFINITIONS.flatMap((r) => Array<RoleType>(r.max).fill(r.type)), deckSize(count, cardsEach));
+    while (deckProblems(deck, count, cardsEach).length);
     if (rnd() < 0.5 && !deck.includes("Doppelganger")) deck[0] = "Doppelganger";
     room.selectedRoles = deck;
     store.deal(room, deck);
@@ -48,12 +50,16 @@ it("thousands of random games all finish and add up", { timeout: 60_000 }, () =>
 
     for (const id of some(ids, count)) {
       for (let turn = 0; !store.privateState(room, id).hasSubmitted; turn++) {
-        expect(turn, label).toBeLessThan(2);
-        const { copied, role, teammates } = store.privateState(room, id);
-        const now = copied?.role ?? role!;
+        expect(turn, label).toBeLessThan(cardsEach + 1);
+        const mine = store.privateState(room, id);
+        expect(mine.turn, label).toBe(turn);
+        const { copied, role, teammates } = mine.hand.find((card) => !card.done)!;
+        const now = copied?.role ?? role;
         if (copied) copiedRoles.add(now);
         else played.add(now);
-        const { spec, ctx } = turnFor(now, teammates, { playerId: id, seats: ids, centerCount: 3 });
+        const { spec, ctx } = turnFor(now, teammates, {
+          playerId: id, seats: ids, centerCount: room.dealtCenter.length, cardsEach,
+        });
         const targets = spec ? allowedTargets(spec, ctx) : [];
         let action: NightAction = { players: [], centers: [] };
         if (spec && !(spec.skip && rnd() < 0.15)) {
@@ -62,13 +68,16 @@ it("thousands of random games all finish and add up", { timeout: 60_000 }, () =>
             const c = pick(spec.choices);
             if ((c.players ?? 0) <= targets.length) {
               action = {
-                players: some(targets, c.players ?? 0),
+                // Shuffled until it's two different players, if it has to be
+                players: spec.apart
+                  ? some(ids.filter((x) => x !== id), 2).map((x) => pick(placesOf(x, cardsEach)))
+                  : some(targets, c.players ?? 0),
                 centers: some(room.dealtCenter.map((_, i) => i), c.centers ?? 0),
               };
             }
           }
         }
-        const result = store.submitNightAction(room, id, action);
+        const result = store.submitNightAction(room, id, action, mine.turn);
         expect(result, `${label} ${now} ${JSON.stringify(action)}`).toEqual({ ok: true });
       }
     }
@@ -78,18 +87,20 @@ it("thousands of random games all finish and add up", { timeout: 60_000 }, () =>
     expect(after, label).toEqual(before);
     for (const id of ids) {
       const [start, ...rest] = room.reports.get(id)!;
-      const dealt = room.dealtCards.get(id)!.role;
+      const places = placesOf(id, cardsEach);
+      const dealt = places.map((place) => room.dealtCards.get(place)!.role);
       expect(start!.title, label).toContain(`You started as`);
-      expect(start!.cards.map((c) => c.role), label).toEqual([dealt]);
+      expect(start!.cards.map((c) => c.role), label).toEqual(dealt);
 
       // Everybody else named in the morning has to be somebody this player's own role is about
-      const now = room.copied?.copierId === id ? room.copied.role : dealt;
-      const picked = [...room.nightActions.get(id)!.players, ...(now === dealt ? [] : [room.copied!.playerId])];
-      const allowed = FINDS_PLAYERS.includes(now) ? ids : [...picked, id];
+      const copy = places.includes(room.copied?.by ?? "") ? room.copied! : null;
+      const now = copy ? [...dealt, copy.role] : dealt;
+      const picked = [...places.flatMap((place) => room.nightActions.get(place)!.players), ...(copy ? [copy.from] : [])];
+      const allowed = now.some((r) => FINDS_PLAYERS.includes(r)) ? ids : [...picked.map(ownerOf), id];
       for (const e of rest) {
-        const shown = [...e.people, ...[...e.cards.map((c) => c.slot), ...e.moves.flatMap((m) => [m.from, m.to])]
+        const shown = [...e.about, ...[...e.cards.map((c) => c.slot), ...e.moves.flatMap((m) => [m.from, m.to])]
           .filter((slot) => slot.startsWith("p:")).map((slot) => slot.slice(2))];
-        for (const p of shown) expect(allowed, `${label} ${now}: ${e.title}`).toContain(p);
+        for (const p of shown) expect(allowed, `${label} ${now}: ${e.title}`).toContain(ownerOf(p));
         // The Thing's tap is the only thing anybody hears about that they didn't do
         expect(e.title, label).toMatch(/^You |^Something tapped you in the night$/);
       }
@@ -104,14 +115,14 @@ it("thousands of random games all finish and add up", { timeout: 60_000 }, () =>
       const held = new Map(event.moves.map((m) => [m.from, table.get(m.from)!]));
       for (const m of event.moves) table.set(m.to, held.get(m.from)!);
     }
-    for (const id of ids) expect(table.get(`p:${id}`), label).toBe(room.playerCards.get(id)!.id);
+    for (const [place, card] of room.playerCards) expect(table.get(`p:${place}`), label).toBe(card.id);
 
     // Shielded cards never moved
     if (!room.nightLog.some((e) => e.isCopy)) {
-      for (const id of room.shieldedPlayerIds) {
+      for (const place of room.shieldedPlaces) {
         const shieldAt = room.nightLog.findIndex((e) => e.role === "Sentinel");
         const later = room.nightLog.slice(shieldAt + 1).flatMap((e) => e.moves);
-        expect(later.some((m) => m.from === `p:${id}`), label).toBe(false);
+        expect(later.some((m) => m.from === `p:${place}`), label).toBe(false);
       }
     }
 

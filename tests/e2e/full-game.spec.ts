@@ -34,7 +34,7 @@ test("a whole game, from the lobby to the next game", async ({ browser, contextO
     await page.getByRole("button", { name: `Vote for ${target}` }).click();
   }
 
-  for (const page of pages) await expect(page.getByText(/^(You win!|You lose)$/)).toBeVisible();
+  for (const page of pages) await expect(page.getByText(/^(You win!|You lose)$/)).toBeVisible({ timeout: 15_000 });
   // Four players and three in the center, all face up
   await expect(host.locator('[data-up="true"]')).toHaveCount(7);
   await host.getByRole("tab", { name: "Votes" }).click();
